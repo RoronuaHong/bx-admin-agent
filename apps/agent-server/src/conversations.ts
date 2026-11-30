@@ -877,9 +877,51 @@ export async function pruneUnknownMcpServers(knownIds: string[]): Promise<number
 
 // ---- 对话上下文（thread）----
 
+function positiveEnv(name: string, fallback: number): number {
+  const parsed = Number(process.env[name]);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
+/** 每期/每轮追加后的硬上限：MongoDB 单文档 16MB，留一半余量给 messages/摘要等其它字段。 */
+export const CONTEXT_BYTE_SOFT_LIMIT = positiveEnv("CONTEXT_BYTE_SOFT_LIMIT", 8 * 1024 * 1024);
+/** 轮数上限：防止长期定时任务把同一会话的 context 无限堆高（历史仍由摘要水位线覆盖）。 */
+export const CONTEXT_MAX_TURNS = positiveEnv("CONTEXT_MAX_TURNS", 400);
+
+function turnBytes(turn: ChatTurn): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(turn), "utf8");
+  } catch {
+    return 64 * 1024;
+  }
+}
+
+/**
+ * 对「旧轮 + 本轮新增」整体按最旧端裁剪，直到满足轮数与字节预算。
+ * 返回最终应写入的 context、被裁掉的旧轮数（用于前移 summaryCovered）与被裁掉的新轮数。
+ * 一次 append 的 incoming 本身就超预算时也必须兜住，不能只裁旧轮。
+ */
+export function trimContextForAppend(
+  existing: ChatTurn[],
+  incoming: ChatTurn[],
+): { next: ChatTurn[]; droppedExisting: number; droppedIncoming: number } {
+  const combined = [...existing, ...incoming];
+  const next: ChatTurn[] = [];
+  let bytes = 0;
+  for (let i = combined.length - 1; i >= 0; i -= 1) {
+    const size = turnBytes(combined[i]!);
+    if (next.length >= CONTEXT_MAX_TURNS || bytes + size > CONTEXT_BYTE_SOFT_LIMIT) break;
+    next.unshift(combined[i]!);
+    bytes += size;
+  }
+  const totalDropped = combined.length - next.length;
+  const droppedExisting = Math.min(totalDropped, existing.length);
+  return { next, droppedExisting, droppedIncoming: totalDropped - droppedExisting };
+}
+
 /**
  * 原子追加一轮上下文：单文档 $push + $inc，保证并发追加顺序可判定
  * （对齐 OpenAI Agents SDK MongoDBSession 的「原子序列计数器」做法）。
+ * 超出软预算时先按最旧端裁剪再写，避免长期定时任务把会话写爆 MongoDB 16MB 文档上限。
  */
 export async function appendContext(id: string, turns: ChatTurn[]): Promise<void> {
   // 单点收口：丢弃「正文为空」的 assistant 轮。
@@ -898,9 +940,36 @@ export async function appendContext(id: string, turns: ChatTurn[]): Promise<void
       doc = { id, title: "新对话", messages: [], createdAt: now, updatedAt: now };
       memory.set(id, doc);
     }
-    doc.context = [...(doc.context || []), ...safe];
+    const existing = doc.context || [];
+    const trimmed = trimContextForAppend(existing, safe);
+    doc.context = trimmed.next;
+    doc.summaryCovered = Math.max(0, (doc.summaryCovered || 0) - trimmed.droppedExisting);
     doc.contextSeq = (doc.contextSeq || 0) + safe.length;
     doc.updatedAt = now;
+    return;
+  }
+  const current = await coll.findOne({ id }, { projection: { context: 1, summaryCovered: 1 } }).catch(() => null);
+  const existing: ChatTurn[] = Array.isArray(current?.context) ? (current.context as ChatTurn[]) : [];
+  const trimmed = trimContextForAppend(existing, safe);
+  const dropped = trimmed.droppedExisting + trimmed.droppedIncoming;
+  const covered = Math.max(0, Number(current?.summaryCovered || 0) - trimmed.droppedExisting);
+  if (dropped > 0) {
+    console.warn(
+      `[conversations] ${id} 上下文超出软预算（旧 ${existing.length} + 新 ${safe.length} 轮），裁掉最旧 ${dropped} 轮后写入，summaryCovered=${covered}`,
+    );
+    await coll.updateOne(
+      { id },
+      {
+        $set: {
+          context: trimmed.next,
+          summaryCovered: covered,
+          updatedAt: now,
+        },
+        $inc: { contextSeq: safe.length },
+        $setOnInsert: { title: "新对话", messages: [], createdAt: now },
+      },
+      { upsert: true },
+    );
     return;
   }
   await coll.updateOne(
