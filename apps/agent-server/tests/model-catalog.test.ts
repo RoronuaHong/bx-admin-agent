@@ -178,6 +178,23 @@ test("[E] 端点不可用 / 开关关闭 → fail-open，名单原样返回", as
   expect(r.added).toEqual([]);
 });
 
+test("[G] 免费日额度已耗尽 → 跳过目录发现，不把共用同一 key 的新模型补进候选", async () => {
+  await withServer(
+    {
+      quotaRemaining: 0,
+      catalog: { data: [{ id: "brand/new:free", pricing: { prompt: "0", completion: "0" }, context_length: 1234 }] },
+    },
+    async (baseUrl) => {
+      const a = mk("a", "a/model:free", baseUrl);
+      const r = await recheckModelAvailability([a]);
+      // 额度耗尽：新增模型共用同一 key，必然同样 429，补进来只是继续烧当日额度。
+      expect(r.added).toEqual([]);
+      expect(r.delisted).toEqual([]);
+      expect(quotaCooldownStatus.get("a")).toBe("402");
+    },
+  );
+});
+
 test("[F] clearModelCooldown 清掉进程内冷却表", () => {
   quotaCooldownUntil.set("m", Date.now() + 60_000);
   quotaCooldownStatus.set("m", "402");

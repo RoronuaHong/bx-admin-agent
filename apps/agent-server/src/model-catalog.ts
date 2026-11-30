@@ -199,22 +199,37 @@ export async function recheckModelAvailability(
       const key = m.apiKeys.length ? m.apiKeys[0]! : m.apiKey;
       byKey.set(key, [...(byKey.get(key) || []), m]);
     }
+    // free-models-per-day 是按 key 计的共享配额：额度已耗尽时，目录里新发现的模型用的是同一个 key，
+    // 必然同样 429。补进来只会把当日额度继续烧光（实测 used 54/50 还在涨），所以直接跳过目录步骤。
+    let everyKnownKeyExhausted = byKey.size > 0;
+    let anyKeyRecovered = false;
     await Promise.all(
       [...byKey.entries()].map(async ([key, group]) => {
         if (signal?.aborted) return;
         const quota = await preflightKeyQuota(group[0]!.baseUrl, key);
         // 查不到（端点 404 / 超时 / 字段缺失）→ 不判恢复也不判耗尽，保持原冷却。
-        if (!quota) return;
+        if (!quota) {
+          everyKnownKeyExhausted = false;
+          return;
+        }
+        if (!quotaExhausted(quota)) everyKnownKeyExhausted = false;
         for (const m of group) {
           if (quotaExhausted(quota)) {
             // 与开场预检同一口径：日额度耗尽冷却到 UTC 日切，不是笼统的 6 小时。
             noteDailyQuotaExhausted(m.id);
           } else if (quotaCooldownStatus.get(m.id) === "402") {
-            if (clearModelCooldown(m.id)) recovered.add(m.id);
+            if (clearModelCooldown(m.id)) {
+              recovered.add(m.id);
+              anyKeyRecovered = true;
+            }
           }
         }
       }),
     );
+    if (everyKnownKeyExhausted && !anyKeyRecovered) {
+      console.log("[model:recheck] 所有已知密钥的免费日额度均已耗尽，跳过目录发现（新模型共用同一 key，必然同样超限）");
+      return { models: [...registered], recovered: [...recovered], delisted: [], added: [] };
+    }
   } catch (err) {
     console.warn(`[model:recheck] 额度重检失败（不影响候选）：${String((err as Error)?.message || err)}`);
   }

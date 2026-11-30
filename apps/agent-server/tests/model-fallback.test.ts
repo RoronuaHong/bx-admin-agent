@@ -151,6 +151,24 @@ test("重检后重跑的候选也按免费优先排序，不被注册表原始�
   expect(retryCandidates.map((m) => m.id)).toEqual(["ornem3u", "orcat_new_free", "ds4flash0731"]);
 });
 
+test("付费兜底 ds4flash0731 永不因冷却被跳过（定时运行也不能跳）", () => {
+  const flash = { id: "ds4flash0731", name: "deepseek/deepseek-flash", label: "DeepSeek-Flash" };
+  const free = { id: "ornem3u", name: "nvidia/nemotron:free", label: "Nemotron(OR免费)" };
+  const cooling = new Map([
+    [flash.id, Date.now() + 6 * 60 * 60_000], // 历史 402 留下的 6h 冷却
+    [free.id, Date.now() + 6 * 60 * 60_000],
+  ]);
+  // 定时运行（skipCooled=true）：免费模型被跳过，付费兜底仍保留。
+  expect(orderModelCandidates([free, flash], null, true, cooling, Date.now(), true).map((m) => m.id)).toEqual([
+    flash.id,
+  ]);
+  // 交互式：兜底不冷却 → 留在 fresh 组；冷却的免费模型按既有规则沉底。兜底始终在候选链里。
+  expect(orderModelCandidates([flash, free], null, true, cooling, Date.now(), false).map((m) => m.id)).toEqual([
+    flash.id,
+    free.id,
+  ]);
+});
+
 test("定时运行跳过冷却中的模型；一个能用的都没有就返回空名单", () => {
   const all = [{ id: "a" }, { id: "b" }, { id: "c" }];
   const cooling = new Map<string, number>([

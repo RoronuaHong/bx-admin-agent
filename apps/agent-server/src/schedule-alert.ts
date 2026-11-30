@@ -484,9 +484,16 @@ export function commitAlertStaleNotice(
 export const ALERT_MIN_TIGHT_MS = 5 * 60_000;
 
 /**
- * 预警的下一拍：平稳时按 cron；处于告警中或本期是 SPIKE 时，改到「名义间隔的一半」（不低于 5 分钟），
- * 且不会比 cron 的下一拍更晚。cron 表达式本身不改。非预警、或算不出 cron 下一拍时，原样返回 cron 结果。
+ * 预警的下一拍：平稳时按 cron；处于告警中或本期是 SPIKE 时，改到「名义间隔的一半」，
+ * 且早于 cron 的下一拍（距下一拍不足 5 分钟时不再另插一拍，直接用 cronNext）。
+ * cron 表达式本身不改。非预警、或算不出 cron 下一拍时，原样返回 cron 结果。
  * 告警中但本期 NO_DATA 不加密：取不到数时加密只会更快地烧掉额度和数据源配额。
+ *
+ * 两个上限必须同时满足：名义间隔的一半（保证「比 cron 密」的常规语义），以及
+ * 「距本次 cronNext 剩余时间的一半」——稀疏 cron（如年度 `0 0 1 6 *`）的名义间隔长达一年，
+ * 直接用它的一半会在周期后半段超过剩余时间，被 `Math.min` 钳回 cronNext，
+ * 表现为「预警破线却退化为普通 cron」。取剩余时间的一半就能始终落在两次 cron 之间，
+ * 且随周期推进逐步加密。
  */
 export function alertNextRunAt(input: {
   cron: string;
@@ -501,10 +508,20 @@ export function alertNextRunAt(input: {
   const hot =
     input.purpose === "alert" && (input.marker === "SPIKE" || (input.firing && input.marker !== "NO_DATA"));
   if (!hot || cronNext === undefined) return cronNext;
+  const remaining = cronNext - input.finishedAt;
+  // 已过下一拍：没有可插入的间隔，原样返回 cronNext。
+  if (remaining <= 0) return cronNext;
   const following = input.cronNext(input.cron, new Date(cronNext));
-  const interval = following !== undefined && following > cronNext ? following - cronNext : cronNext - input.finishedAt;
-  const tight = Math.max(ALERT_MIN_TIGHT_MS, Math.floor(Math.max(interval, 0) / 2));
-  return Math.min(input.finishedAt + tight, cronNext);
+  const interval = following !== undefined && following > cronNext ? following - cronNext : remaining;
+  // 取「名义间隔」与「距 cronNext 剩余时间」中较小者的半数：
+  //   · 高频 cron（如 */10）：名义间隔的一半（5 分钟）仍是主语义，不能被剩余时间压短；
+  //   · 稀疏 cron（如年度）：剩余时间远小于名义间隔，用剩余的一半才不会越过 cronNext 被钳回去。
+  // 再套 5 分钟下限；剩余时间不足 5 分钟时不再另插一拍，直接用 cronNext。
+  const tight =
+    remaining > ALERT_MIN_TIGHT_MS
+      ? Math.max(ALERT_MIN_TIGHT_MS, Math.floor(Math.min(interval, remaining) / 2))
+      : remaining;
+  return input.finishedAt + tight;
 }
 
 /** 定时运行默认拒绝的内置工具。交互式对话不传这份清单。澄清会空等用户，记忆会写进以后每一轮。 */

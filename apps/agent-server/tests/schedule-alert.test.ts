@@ -2,6 +2,7 @@ import { test, expect } from "vitest";
 import {
   alertNextRunAt,
   buildUnattendedConclusion,
+  ALERT_MIN_TIGHT_MS,
   ALERT_FAIL_REPEAT_MS,
   ALERT_NO_DATA_STALE_RUNS,
   commitAlertFailureNotice,
@@ -495,6 +496,31 @@ test("alertNextRunAt：告警中加密到间隔的一半，平稳时回到 cron"
       cronNext: nextOf,
     }),
   ).toBe(finishedAt + day);
+});
+
+test("alertNextRunAt：稀疏 cron 在周期后半段仍加密，不被钳回 cronNext", () => {
+  // 年度 cron：周期约一年，旧实现取「间隔一半」≈183 天，周期末尾时超过距 cronNext 的剩余时间，
+  // 被 Math.min 钳回 cronNext，预警破线却退化成普通 cron。
+  const cron = "0 0 1 6 *";
+  const finishedAt = Date.parse("2026-11-30T00:57:00+08:00");
+  const year = 365 * 24 * 60 * 60_000;
+  const cronNextOf = (c: string, after: Date) => {
+    void c;
+    // 2027-06-01 00:00 +08:00
+    const june2027 = Date.parse("2027-06-01T00:00:00+08:00");
+    return after.getTime() < june2027 ? june2027 : june2027 + year;
+  };
+  const next = alertNextRunAt({
+    cron,
+    finishedAt,
+    purpose: "alert",
+    firing: true,
+    marker: "SPIKE",
+    cronNext: cronNextOf,
+  });
+  expect(next).toBeDefined();
+  expect(next!).toBeLessThan(cronNextOf(cron, new Date(finishedAt + 1000))!);
+  expect(next!).toBeGreaterThanOrEqual(finishedAt + ALERT_MIN_TIGHT_MS);
 });
 
 test("garbledTextReason：几乎全是问号才拒绝", () => {

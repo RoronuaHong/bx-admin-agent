@@ -830,6 +830,19 @@ export function isFlashFallback(model: { id: string; name?: string }): boolean {
   return model.id === FLASH_FALLBACK_ID || (model.name || "").toLowerCase() === "deepseek/deepseek-flash";
 }
 
+/**
+ * 候选链用的冷却判定：DeepSeek-Flash 是付费兜底，**永远不跳过**。
+ *
+ * 它一旦被历史 402 / 上游故障写进冷却表，定时运行（skipCooled=true）会把它连同其它冷却模型一起
+ * 跳过——于是「免费模型全冷却 + 付费兜底也冷却」= 一个候选都没有，任务直接失败；而它其实早就
+ * 恢复可用（实测直连 TokenHub 返回 200）。冷却记录仍保留（状态上报 / 健康度需要），
+ * 但不再影响「要不要试它」：所有候选路径统一走这里，不直接读 quotaCooldownUntil。
+ */
+export function isCoolingDownForCandidate(modelId: string, now = Date.now()): boolean {
+  if (modelId === FLASH_FALLBACK_ID) return false;
+  return (quotaCooldownUntil.get(modelId) || 0) > now;
+}
+
 /** 免费档：OpenRouter `:free` / `openrouter/free`、Zen 的 space-bunny-free，以及标签里写了免费的。 */
 export function isFreeTierModel(model: { id: string; name?: string; label?: string }): boolean {
   if (isFlashFallback(model)) return false;
@@ -898,7 +911,8 @@ export function orderModelCandidates<T extends { id: string; name?: string; labe
   skipCooled = false,
   health?: ReadonlyMap<string, ModelHealth> | null,
 ): T[] {
-  const down = (item: T) => (coolingUntil.get(item.id) || 0) > now;
+  // 付费兜底永不被判 down：定时运行也保留它，避免「全冷却 → 一个候选都没有」。
+  const down = (item: T) => (isFlashFallback(item) ? false : (coolingUntil.get(item.id) || 0) > now);
   const rank = (items: readonly T[]) => rankAutoModels(items, health);
   const fresh = all.filter((item) => !down(item));
   const cooled = all.filter((item) => down(item));
@@ -4213,7 +4227,8 @@ async function* runSubagent(
   let pinnedModel: ModelEntry | null = null;
   if (requestedModel) {
     pinnedModel = getModel(requestedModel);
-    if (!pinnedModel || isCoolingDown(requestedModel)) {
+    // 付费兜底永不因冷却被跳过（id 与 name 别名都算）——与主候选链 isCoolingDownForCandidate 同口径。
+    if (!pinnedModel || (!isFlashFallback(pinnedModel) && isCoolingDown(requestedModel))) {
       const msg = `子代理模型无效或处于冷却：${requestedModel}`;
       return failed([msg], msg);
     }
@@ -4871,6 +4886,9 @@ export async function* chatStream(
   // 候选链最多跑两轮：第一轮常规候选；只有「所有候选都不可用」且无写副作用、未中止、自动模式时，
   // 做一次重检（额度回充 / 目录增减 / 重新上架），把新可用的模型再跑一轮。只重检一次——
   // 端点反复失败时不能无限循环（与运行级重试预算同一纪律：只在一层重试）。
+  // dailyQuotaHit：本链是否已撞过「按 key 计的免费日额度」——撞过就把同 key 免费模型全部冷却并跳过，
+  // 不再逐个重试烧额度（OpenRouter free-models-per-day 是 key 级共享配额）。
+  let dailyQuotaHit = false;
   for (let recheckPass = 0; recheckPass < 2; recheckPass += 1) {
     if (recheckPass > 0) {
       const recheck = await recheckModelAvailability(allModels, signal);
@@ -4899,6 +4917,13 @@ export async function* chatStream(
       failure = "没有可用模型：定时运行跳过了冷却中的模型";
     }
     for (const m of candidates) {
+    // 共享日额度短路：OpenRouter 的 free-models-per-day 按 **API key** 计，同一 key 上的
+    // 免费模型必然同样超限。逐个试只是把当日 50 次额度烧光（实测 used 54/50 还在涨），
+    // 所以本链一旦撞到日额度失败，就把同 key 免费模型一并冷却，后续候选直接跳过。
+    if (dailyQuotaHit && isCoolingDownForCandidate(m.id)) {
+      console.log(`[chat:model] 同 key 免费日额度已耗尽，跳过 ${m.id}`);
+      continue;
+    }
     // 中止短路（第 5 批，对标 AWS「重试不得把局部故障放大」+ 事故 L7）：运行被外部中止
     // （无进展看门狗 / 用户点停止）后**不再尝试剩余候选**——旧行为把剩余模型各打一遍，
     // 实测 abort 后 10 个候选 × 3 次瞬时重试全部 0-2ms 立即中断，白产 39 条无效 span 与日志。
@@ -5040,6 +5065,20 @@ export async function* chatStream(
     // 统一记账入口（第 7 批）：判冷却时长 → 写共享冷却表 → best-effort 落盘，三步在共享模块里，
     // Jev 走同一个入口（此前这套逻辑内联在此，Jev 若各写一份必然漂移）。
     const down = noteDownFailure(m.id, failure);
+    // 免费日额度是按 API key 计的共享配额：一个模型撞到 free-models-per-day，同 key 的其它
+    // 免费模型必然同样失败。把它们一并冷却到 UTC 日切（含落盘，重启不重打），链条后续直接跳过。
+    // 不这么做时实测：10 个免费模型逐个 429，used 冲到 54/50 还在涨，纯烧额度。
+    if (isDailyQuotaFailure(failure)) {
+      dailyQuotaHit = true;
+      const hitKey = m.apiKeys.length ? m.apiKeys[0]! : m.apiKey;
+      for (const other of allModels) {
+        if (other.id === m.id || !isFreeTierModel(other)) continue;
+        const otherKey = other.apiKeys.length ? other.apiKeys[0]! : other.apiKey;
+        if (otherKey !== hitKey) continue;
+        noteDailyQuotaExhausted(other.id);
+        console.log(`[chat:model] 同 key 免费日额度耗尽，一并冷却 ${other.id}`);
+      }
+    }
     if (down) {
       // 冷却原因与时长进日志：配额型与额度型同为「冷却」但恢复时间差一个数量级，
       // 排查「为什么某模型今天一直不被试」时必须能一眼区分（见事故复盘 §5 P0-1）。
