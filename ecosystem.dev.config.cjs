@@ -4,8 +4,9 @@
 // 停止：pm2 stop ecosystem.dev.config.cjs / pm2 delete ecosystem.dev.config.cjs
 // 保存：pm2 save
 const path = require("path");
-const SERVER_DIR = path.resolve(__dirname, "apps/agent-server");
-const WEB_DIR = path.resolve(__dirname, "apps/web");
+const ROOT = __dirname;
+const SERVER_DIR = path.resolve(ROOT, "apps/agent-server");
+const WEB_DIR = path.resolve(ROOT, "apps/web");
 
 module.exports = {
   apps: [
@@ -51,6 +52,29 @@ module.exports = {
       env: {
         // 同 agent-server-dev：IDE/扩展注入的 preload 会让 vite 清缓存时走 safe-delete shim，
         // 在 Windows 上 spawnSync 超时（ETIMEDOUT）→ dev server 启动直接失败并无限重启。
+        NODE_OPTIONS: "",
+        NODE_ENV: "development",
+      },
+    },
+    {
+      // 7×24 心跳守护：30 秒检查一次后端 /health 与前端端口，连续 2 次失败自动拉起。
+      // 它自己由 PM2 autorestart 托管；Windows 定时任务每分钟跑 heartbeat-bootstrap.mjs
+      // 做第二层兜底（PM2 守护进程丢失时重建整套服务）。
+      name: "heartbeat-watchdog",
+      cwd: ROOT,
+      script: "scripts/watchdog.mjs",
+      interpreter: "node",
+      exec_mode: "fork",
+      instances: 1,
+      autorestart: true,
+      max_memory_restart: "256M",
+      watch: false,
+      kill_timeout: 3000,
+      listen_timeout: 10000,
+      out_file: path.join(SERVER_DIR, "logs/heartbeat-watchdog.out.log"),
+      error_file: path.join(SERVER_DIR, "logs/heartbeat-watchdog.err.log"),
+      time: true,
+      env: {
         NODE_OPTIONS: "",
         NODE_ENV: "development",
       },
