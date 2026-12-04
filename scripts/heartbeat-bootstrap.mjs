@@ -1,6 +1,7 @@
 // 由 Windows 定时任务每分钟调用：PM2 守护进程丢失或进程缺失时重建整套服务。
 // 这一层不检查业务健康（那是 scripts/watchdog.mjs 的职责），只保证 PM2 进程存在。
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,13 +18,32 @@ function log(message) {
   fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} [bootstrap] ${message}\n`, "utf-8");
 }
 
+const require = createRequire(import.meta.url);
+
+function pm2Cli() {
+  try {
+    return require.resolve("pm2/bin/pm2");
+  } catch {
+    return path.join(path.dirname(process.execPath), "node_modules", "pm2", "bin", "pm2");
+  }
+}
+
+// 与 ecosystem.dev.config.cjs 同口径：清掉 IDE 注入的 preload / safe-delete shim，
+// 避免 Windows 上 pm2 命令经 cmd.exe 卡住后 spawnSync ETIMEDOUT。
+function pm2Env() {
+  const env = { ...process.env };
+  delete env.CODEBUDDY_SAFE_DELETE_ENABLED;
+  env.NODE_OPTIONS = "";
+  return env;
+}
+
 function pm2(args) {
-  return execFileSync(process.platform === "win32" ? "pm2.cmd" : "pm2", args, {
+  return execFileSync(process.execPath, [pm2Cli(), ...args], {
     cwd: ROOT,
     encoding: "utf-8",
-    shell: true,
+    env: pm2Env(),
     windowsHide: true,
-    timeout: 25_000,
+    timeout: 60_000,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }

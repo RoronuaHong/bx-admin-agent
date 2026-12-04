@@ -1,6 +1,7 @@
 // 7×24 心跳守护：检查后端 /health 与前端 dev server，掉线/异常自动拉起。
 // 由 PM2 以 autorestart 托管；Windows 定时任务每分钟跑 heartbeat-bootstrap.mjs 兜底重建 PM2。
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -51,13 +52,32 @@ function log(message) {
   process.stdout.write(line);
 }
 
+const require = createRequire(import.meta.url);
+
+function pm2Cli() {
+  try {
+    return require.resolve("pm2/bin/pm2");
+  } catch {
+    return path.join(path.dirname(process.execPath), "node_modules", "pm2", "bin", "pm2");
+  }
+}
+
+// 与 ecosystem.dev.config.cjs 同口径：清掉 IDE 注入的 preload / safe-delete shim，
+// 避免 Windows 上 pm2 命令经 cmd.exe 卡住后 spawnSync ETIMEDOUT。
+function pm2Env() {
+  const env = { ...process.env };
+  delete env.CODEBUDDY_SAFE_DELETE_ENABLED;
+  env.NODE_OPTIONS = "";
+  return env;
+}
+
 function pm2(args) {
-  return execFileSync(process.platform === "win32" ? "pm2.cmd" : "pm2", args, {
+  return execFileSync(process.execPath, [pm2Cli(), ...args], {
     cwd: ROOT,
     encoding: "utf-8",
-    shell: true,
+    env: pm2Env(),
     windowsHide: true,
-    timeout: 20_000,
+    timeout: 60_000,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
