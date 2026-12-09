@@ -14,6 +14,11 @@
 
 ## 一、现行设计 / 方案文档
 
+### [OPEN_ITEMS.md](./OPEN_ITEMS.md)
+- **定位**：全仓未完成事项的唯一汇总入口（2026-12-09 全量梳理 87 份文档后建立），按 BI/数据正确性、技能/Agent、MCP/连接器、验证/评测、基础设施、文档一致性、其它测试与护栏分组。
+- **覆盖**：每项含状态、缺什么/阻塞、依赖/负责人、主来源与重复来源；顶部记录 2026-12-09 已闭环项与两处状态更正（技能仍全局关闭、`.env` 已填 BI_API_KEY）。
+- **状态**：🆕 2026-12-09 新建；只列未完成项，具体推进条件以各主来源文档为准。
+
 ### [best-practice-alignment-review.md](./best-practice-alignment-review.md)
 - **定位**：2026-09-30 全项目逐步对照（千问办公 / CodeBuddy CLI / WorkBuddy / ChatGPT Monitoring）。
 - **覆盖**：定时任务 S1–S20；其余功能 F1–F20 只标是否要动。A1–A6 已落地。
@@ -48,12 +53,17 @@
 - **注意**：§5.9 自述「本期只解决一半」——第二个风险轴是**数据外发**；且 `isReadOnlySql` 降级属体验优化层，真正边界应由数据库只读角色提供（与 `text2sql-text2api-plan.md` 同口径）。
 
 ### [bi-sql-best-practices.md](./bi-sql-best-practices.md)
-- **定位**：bi（Metabase）取数通道上 **SQL 怎么写** 的权威口径——13 条判据、改法示例、实测审计数据、实现坑。
-- **覆盖**：两道闸门的分工（只读 fail-closed vs 写法体检 fail-open）· 四类判据（结果集有界 / 扫描代价 / **正确性** / 引擎实践）· 元数据语句的例外 · 审计脚本与局限。
+- **定位**：bi（Metabase）取数通道上 **SQL 怎么写** 的权威口径——20 条 lint 判据 + §2.9 一条非 lint 业务时点规则、改法示例、实测审计数据、实现坑。
+- **覆盖**：两道闸门的分工（只读 fail-closed vs 写法体检 fail-open）· 四类判据（结果集有界 / 扫描代价 / **正确性** / 引擎实践）· 元数据语句的例外 · 不由静态体检覆盖的「未跑完的一天」（§2.9）· 审计脚本与局限。
 - **现行落点**：`scripts/sql-lint-common.mjs`（判据唯一实现）· `scripts/sql-readonly-common.mjs`（只读）· `scripts/metabase-mcp.mjs` 的 `runSql` / `construct_query`（回灌）· `skills/business-data-query/SKILL.md` 的「SQL 怎么写」。
 - **回归**：`tests/sql-lint.test.ts`（13 例，含不误伤与 fail-open 反向约束）· 现行回归入口统一为 `pnpm test`。原审计脚本 `scripts/_audit-bi-sql.mjs` 已不在仓库（2026-11-12 核对），勿再照抄其命令。
 - **评测集**：`tests/fixtures/text2sql-bi-cases.json`（6 case，零业务词，每个 case 绑定真实测试名）+ `tests/text2sql-eval-fixture.test.ts`（fixture 不腐化门禁：绑定必须存在 + 零业务词自检）。
 - **状态**：🆕 2026-10-15 新建。
+
+### [bi-data-accuracy-backlog.md](./bi-data-accuracy-backlog.md)
+- **定位**：数据工程师反馈「取数不对」后的根因梳理、优化待办与已实施改动记录，按口径层 / SQL 生成层 / 工具结果层 / 治理验证层分组。
+- **覆盖**：P0 技能恢复、口径签字、会员存量与首充实查、账号去重、国家维度；P1 过滤值 valueMatch、元数据、JOIN 预检、闸门误伤、卡片后门；P2 skill 触发、BI 冒烟、A/B 重跑、交付纪律；§4 模型/代码职责清单与 S-1～S-5 技能文本问题；§5 影响面分类与已实施优化。
+- **状态**：🆕 2026-12-09 新建并更新；A/B 类低风险优化（技能文本 + 文档）已实施，`bi-tool-ergonomics` + `skills-local` 26/26 通过；**未做实时数据复算**，具体错数仍需原始提问 / SQL / 正确口径输入后定位；C 类运行时改动待业务签字 / 凭据 / 评审。
 
 ### [text2sql-text2api-plan.md](./text2sql-text2api-plan.md)
 - **定位**：bi（text2sql）/ yapi（text2api）两类取数通道的最佳实践对齐。
