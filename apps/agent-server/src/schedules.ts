@@ -6,7 +6,9 @@ import { Cron } from "croner";
 import { type Collection } from "mongodb";
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { listModels } from "./config.js";
 import { getMongoClient, MongoUnavailableError, MONGO_DB_NAME } from "./db.js";
+import { recheckModelsForScheduleRestart } from "./model-catalog.js";
 import {
   alertNextRunAt,
   type AlertMarker,
@@ -787,6 +789,13 @@ export function consumeRestart(id: string): boolean {
 export async function restartSchedule(id: string, ownerKey: string): Promise<ChatSchedule | null> {
   const prev = await getSchedule(id);
   if (!prev || prev.ownerKey !== ownerKey) return null;
+  // 重启是「重新检查模型是否可用」的显式动作：先清旧冷却并重查额度 / 目录，
+  // 否则 kick 起来的这一期仍按上次失败的冷却名单跳过模型。best-effort，不阻断重启。
+  try {
+    await recheckModelsForScheduleRestart(listModels());
+  } catch (err) {
+    console.warn(`[scheduler] 重启时模型可用性重检失败（不影响重启）：${String((err as Error)?.message || err)}`);
+  }
   const next: ChatSchedule = { ...prev, enabled: true, armPending: true, runRequestedAt: undefined };
   next.nextRunAt = nextRunAtOf(next);
   const coll = await getColl();

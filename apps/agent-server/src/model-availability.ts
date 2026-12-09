@@ -10,7 +10,12 @@
 //   · 每日配额型 429 → 下一个 UTC 日切 + 1min 缓冲（固定小时数会在同一 UTC 日内到期后又重打）
 //   · plain 429（分钟级限流）→ 短冷却档（默认 90s）：既不「不冷却」，也不按小时冻
 //   · 500 → 一个调度周期；402 / 未开通 / 鉴权 → 小时级
-import { modelCooldownPersistenceEnabled, persistModelCooldown, removeModelCooldown } from "./model-cooldown.js";
+import {
+  loadModelCooldowns,
+  modelCooldownPersistenceEnabled,
+  persistModelCooldown,
+  removeModelCooldown,
+} from "./model-cooldown.js";
 
 const QUOTA_COOLDOWN_MS = Number(process.env.MODEL_QUOTA_COOLDOWN_MS || 6 * 60 * 60 * 1000);
 const TRANSIENT_COOLDOWN_MS = Number(process.env.MODEL_TRANSIENT_COOLDOWN_MS || 10 * 60 * 1000);
@@ -206,4 +211,27 @@ export function clearModelCooldown(modelId: string): boolean {
   quotaCooldownStatus.delete(modelId);
   if (modelCooldownPersistenceEnabled()) void removeModelCooldown(modelId);
   return had;
+}
+
+/**
+ * 清掉全部冷却（定时任务「重启」这类显式恢复动作专用）。
+ *
+ * 普通请求只清「重检确认已恢复」的单个模型；重启的语义是「重新检查模型是否可用」，
+ * 旧的 402/404/429/500 冷却只代表上一次失败时的状态，必须先作废，否则重启触发的那一期
+ * 仍会按旧名单跳过模型，表现就是「点了重启却没检查」。进程内表与持久层一起清，
+ * 避免下次进程启动又从库里读回旧冷却。best-effort：失败只告警，绝不阻断重启。
+ */
+export async function clearAllModelCooldowns(): Promise<number> {
+  const ids = new Set<string>([...quotaCooldownUntil.keys(), ...quotaCooldownStatus.keys()]);
+  if (modelCooldownPersistenceEnabled()) {
+    try {
+      for (const entry of await loadModelCooldowns()) ids.add(entry.modelId);
+    } catch (err) {
+      console.warn(`[model-availability] 读取冷却记录失败（仍清进程内表）：${String((err as Error)?.message || err)}`);
+    }
+  }
+  quotaCooldownUntil.clear();
+  quotaCooldownStatus.clear();
+  await Promise.all([...ids].map((id) => removeModelCooldown(id)));
+  return ids.size;
 }

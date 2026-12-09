@@ -11,12 +11,14 @@
 // 只认 OpenRouter 端点（其它网关的目录形状未经验证，不猜）；发现模型的凭据复用同 host 的已注册模型。
 import type { ModelEntry } from "./config.js";
 import {
+  clearAllModelCooldowns,
   clearModelCooldown,
   noteDailyQuotaExhausted,
   noteDownFailure,
   quotaCooldownStatus,
 } from "./model-availability.js";
 import {
+  findExhaustedQuotaModels,
   invalidateQuotaPreflightCache,
   preflightKeyQuota,
   quotaExhausted,
@@ -279,4 +281,36 @@ export async function recheckModelAvailability(
     delisted: [...delisted],
     added: added.map((m) => m.id),
   };
+}
+
+/**
+ * 定时任务「重启」时的模型可用性重检（重启路径统一走这里）。
+ *
+ * ① 作废旧冷却：402/404/429/500 都只代表上次失败时的状态，不清掉的话重启触发的那一期
+ *    仍按旧名单跳过模型，等于「重启了但没重新检查」；
+ * ② 重新查额度 / 目录：确实仍耗尽或已下架的模型会按既有口径重新冷却。
+ * best-effort：任一步失败都不阻断重启，交给候选链正常探测。
+ */
+export async function recheckModelsForScheduleRestart(models: readonly ModelEntry[]): Promise<ModelRecheckResult> {
+  const cleared = await clearAllModelCooldowns();
+  let result: ModelRecheckResult;
+  if (catalogDiscoveryEnabled()) {
+    // recheckModelAvailability 内部会先 invalidateQuotaPreflightCache 再查额度与目录。
+    result = await recheckModelAvailability(models);
+  } else {
+    // 目录发现关闭时上面的重检会早退；重启仍要重新查一次额度，避免刚清掉的冷却又被旧缓存写回。
+    invalidateQuotaPreflightCache();
+    try {
+      const exhausted = await findExhaustedQuotaModels(models);
+      for (const id of exhausted) noteDailyQuotaExhausted(id);
+      if (exhausted.size) {
+        console.log(`[model:recheck] 重启额度重检：${exhausted.size} 个模型额度仍已耗尽，保持冷却`);
+      }
+    } catch (err) {
+      console.warn(`[model:recheck] 重启额度重检失败（不影响候选）：${String((err as Error)?.message || err)}`);
+    }
+    result = { ...EMPTY, models: [...models] };
+  }
+  console.log(`[model:recheck] 定时任务重启：清掉 ${cleared} 个旧冷却，已完成模型可用性重检`);
+  return result;
 }
