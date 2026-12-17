@@ -54,6 +54,21 @@ export interface Bubble {
     summarized?: boolean;
     toolResultsCleared: number;
     toolResultsOffloaded?: number;
+    toolFailures?: number;
+    synthesisRounds?: number;
+    toolRepeatMax?: number;
+    rounds?: number;
+    toolCalls?: number;
+    modelRetries?: number;
+    modelFallbacks?: number;
+    toolFusions?: number;
+    pseudoCallRetries?: number;
+    groundingRetries?: number;
+    groundingVerifications?: number;
+    ungrounded?: boolean;
+    classifierCalls?: number;
+    classifierFailures?: number;
+    costTokens?: number;
   };
   /** 任务规划（write_todos 产出，随执行推进状态）。 */
   todos?: TodoItem[];

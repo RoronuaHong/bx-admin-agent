@@ -34,6 +34,8 @@ export const LIST_COUNT_MAX_PAGES = Math.max(
   LIST_COUNT_DEFAULT_PAGES,
   Number(process.env.LIST_COUNT_MAX_PAGES) || 400,
 );
+/** 单次计数（含重试）的墙钟上限，默认 120s；0 关闭。避免慢列表长时间占用对话。 */
+export const LIST_COUNT_DEADLINE_MS = Math.max(0, Number(process.env.LIST_COUNT_DEADLINE_MS) || 120_000);
 
 export interface PageFetchResult {
   text: string;
@@ -63,6 +65,12 @@ export interface CountListRequest {
    * 会话列表用来接住模型写错的字段名，避免整页被标成不完整。
    */
   fallbackTimeField?: string;
+  /**
+   * 绝对截止时间戳（Date.now() 毫秒）。整次计数（含 countListWithRetries 的重试）共享同一截止点，
+   * 防止慢 MCP 列表在 250 页 × 每页 60s 的极端情况下长时间占用对话。命中后 complete=false，
+   * 已扫页的统计照常返回但不会当成完整计数（formatCountReport 会隐去数字）。
+   */
+  deadlineAt?: number;
 }
 
 export interface CountListReport {
@@ -692,8 +700,17 @@ export async function countPagedList(
       reason = "已取消";
       break;
     }
+    if (request.deadlineAt && Date.now() >= request.deadlineAt) {
+      reason = `已达计数总时长上限，已扫 ${pages} 页（结果不完整）`;
+      break;
+    }
     const fetched = await fetchPage(pageArgs(argsBase, index, limit, cursor, pageNo));
     pages += 1;
+    // 单页可能耗时很久（MCP 单次超时默认 60s）；取回后再判一次，避免超时后还进入下一页。
+    if (request.deadlineAt && Date.now() >= request.deadlineAt) {
+      reason = `已达计数总时长上限，已扫 ${pages} 页（结果不完整）`;
+      break;
+    }
     const page = parsePage(fetched.text, fetched.isError, limit, effectiveRowsField);
     if (page.error) {
       if (!shrunkLimit && pages === 1 && limit > 20 && pageSizeRejected(page.error)) {
@@ -833,6 +850,8 @@ export async function countListWithRetries(
   for (let extra = 1; extra <= LIST_COUNT_EXTRA_RUNS; extra += 1) {
     if (report.ok || report.complete || !transientListFetchError(report.reason)) break;
     if (signal?.aborted) break;
+    // 墙钟截止是整个计数（含重试）共享的；超时就不再重试，直接返回不完整报告。
+    if (request.deadlineAt && Date.now() >= request.deadlineAt) break;
     const waited = await sleepForRetry((request.fetchRetryDelayMs ?? 400) * extra, signal);
     if (!waited) break;
     const again = await countPagedList(request, fetchPage, signal);

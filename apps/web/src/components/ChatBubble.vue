@@ -34,6 +34,8 @@ const {
   stepKey,
   stepClass,
   stepStatusText,
+  stepElapsedText,
+  nowClock,
   toolDisplayName,
   showToolServer,
   stepSummary,
@@ -231,7 +233,7 @@ function stepSegments(step: { result?: string }): StepSegment[] {
                   <span v-if="step.result && !openSteps.has(stepKey(b, step))" class="step-hint">
                     {{ step.status === "refused" ? refusalHint() : stepSummary(step) }}
                   </span>
-                  <span class="step-status">{{ stepStatusText(step.status) }}</span>
+                  <span class="step-status">{{ step.status === 'running' ? stepElapsedText(step, nowClock.value) : stepStatusText(step.status) }}</span>
                   <span v-if="step.result" class="step-caret" aria-hidden="true"></span>
                 </button>
                 <pre

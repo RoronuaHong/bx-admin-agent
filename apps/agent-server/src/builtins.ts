@@ -50,6 +50,7 @@ import {
   countListWithRetries,
   formatCountReport,
   LIST_COUNT_DEFAULT_PAGES,
+  LIST_COUNT_DEADLINE_MS,
   resolveCountTimeZone,
   mcpToolParts,
   pageLimitForTool,
@@ -771,6 +772,7 @@ export function builtinToolSpecs(opts: { toolSearch?: boolean } = {}): ToolSpec[
           timeZone: jsonType("string", "小时桶的 IANA 时区。不传则用系统提示里的用户时区"),
           above: jsonType("number", "窗口合计的破线阈值（严格大于）。不传则只回各小时计数，不判断破线"),
           maxPages: jsonType("number", `最多翻多少页（默认 ${LIST_COUNT_DEFAULT_PAGES}）`),
+          deadlineMs: jsonType("number", `整次计数的墙钟上限毫秒（含重试，钳制 5000..600000，默认 ${LIST_COUNT_DEADLINE_MS || "不限"}）。超时返回 complete:false，不要用已扫页估算`),
         },
         required: ["tool", "payload"],
       },
@@ -2327,6 +2329,13 @@ export async function execBuiltin(
       }
       const aboveRaw = args.above;
       const above = aboveRaw == null || aboveRaw === "" ? undefined : Number(aboveRaw);
+      // 墙钟上限：模型可按需传 deadlineMs（钳制到 5s..10min），缺省用 LIST_COUNT_DEADLINE_MS。
+      // 换成绝对时间戳，countListWithRetries 的所有重试共享同一截止点。
+      const deadlineRaw = args.deadlineMs == null || args.deadlineMs === "" ? NaN : Number(args.deadlineMs);
+      const deadlineMs = Number.isFinite(deadlineRaw) && deadlineRaw > 0
+        ? Math.min(600_000, Math.max(5_000, deadlineRaw))
+        : LIST_COUNT_DEADLINE_MS;
+      const deadlineAt = deadlineMs > 0 ? Date.now() + deadlineMs : undefined;
       const parts = mcpToolParts(toolName);
       const withDefaults = parts
         ? applyPathDefaults(
@@ -2350,6 +2359,7 @@ export async function execBuiltin(
           pageLimit: pageLimitForTool(toolName),
           ...(above != null ? { above } : {}),
           maxPages: Number(args.maxPages) || LIST_COUNT_DEFAULT_PAGES,
+          ...(deadlineAt != null ? { deadlineAt } : {}),
         },
         (pageArgs) => callMcpTool(toolName, pageArgs, signal),
         signal,

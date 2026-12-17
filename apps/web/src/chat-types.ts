@@ -18,6 +18,8 @@ export interface ToolStep {
   args?: string;
   status: StepStatus;
   result?: string;
+  /** 工具开始执行的时间戳（Date.now()），用于 running 步骤的本地计时展示；不影响状态机。 */
+  startedAt?: number;
 }
 
 export interface Bubble {
@@ -71,6 +73,22 @@ export interface Bubble {
     summarized?: boolean;
     toolResultsCleared: number;
     toolResultsOffloaded?: number;
+    /** 本轮可观测统计（usage 事件已带，非零才有展示意义）。 */
+    toolFailures?: number;
+    synthesisRounds?: number;
+    toolRepeatMax?: number;
+    rounds?: number;
+    toolCalls?: number;
+    modelRetries?: number;
+    modelFallbacks?: number;
+    toolFusions?: number;
+    pseudoCallRetries?: number;
+    groundingRetries?: number;
+    groundingVerifications?: number;
+    ungrounded?: boolean;
+    classifierCalls?: number;
+    classifierFailures?: number;
+    costTokens?: number;
   };
   /** 任务规划（write_todos 产出，随执行推进状态）。 */
   todos?: TodoItem[];

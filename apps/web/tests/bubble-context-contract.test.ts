@@ -29,6 +29,8 @@ const EXPECTED_KEYS = [
   "stepKey",
   "stepClass",
   "stepStatusText",
+  "stepElapsedText",
+  "nowClock",
   "toolDisplayName",
   "showToolServer",
   "stepSummary",
@@ -103,8 +105,8 @@ describe("bubbleContext 契约", () => {
   const context = read("../src/components/bubble-context.ts");
   const bubble = read("../src/components/ChatBubble.vue");
 
-  it("provide 对象锁定 41 键及顺序", () => {
-    expect(EXPECTED_KEYS).toHaveLength(41);
+  it("provide 对象锁定 43 键及顺序", () => {
+    expect(EXPECTED_KEYS).toHaveLength(43);
     expect(extractProvideKeys(core)).toEqual([...EXPECTED_KEYS]);
   });
 
@@ -116,7 +118,7 @@ describe("bubbleContext 契约", () => {
   it("core 源码包含 satisfies 与 DEV 数量断言", () => {
     expect(core).toContain("const bubbleContext = {");
     expect(core).toContain("} satisfies BubbleContext;");
-    expect(core).toContain("import.meta.env.DEV && Object.keys(bubbleContext).length !== 41");
+    expect(core).toContain("import.meta.env.DEV && Object.keys(bubbleContext).length !== 43");
     expect(core).toContain("provide(bubbleContextKey, bubbleContext)");
   });
 });

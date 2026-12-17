@@ -36,3 +36,17 @@ test("/notify/channels 写端点同样被全局令牌闸门覆盖", async () => 
   const wrong = await app.request("/notify/channels", { method: "POST", headers: headers("bad-token"), body });
   expect(wrong.status).toBe(401);
 });
+
+test("/subagents/reload 继承管理令牌（非 /chat/* 路径），正确令牌返回类型清单", async () => {
+  const missing = await app.request("/subagents/reload", { method: "POST", headers: headers() });
+  expect(missing.status).toBe(401);
+  expect(((await missing.json()) as { code?: string }).code).toBe("ADMIN_TOKEN_REQUIRED");
+
+  const ok = await app.request("/subagents/reload", {
+    method: "POST",
+    headers: headers("endpoint-admin-token"),
+  });
+  expect(ok.status).toBe(200);
+  const data = (await ok.json()) as { types?: unknown };
+  expect(Array.isArray(data.types)).toBe(true);
+});

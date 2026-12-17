@@ -245,6 +245,7 @@ const {
   removeTask,
   runningNow,
   runTaskNow,
+  wakeTaskFromUser,
   restartTask,
   runStatusFilter,
   runMatchesFilter,
@@ -1109,6 +1110,15 @@ function patchChannelDraft(patch: Record<string, unknown>) {
                 @click.stop="runTaskNow(g.schedule.id)"
               >
                 {{ g.schedule.runRequestedAt ? tx("即将执行", "Queued", "Na fila", "कतार में") : tx("立即执行", "Run now", "Executar agora", "अभी चलाएँ") }}
+              </button>
+              <button
+                class="notify-btn"
+                type="button"
+                :disabled="!!g.schedule.runRequestedAt || !!runningNow[g.schedule.id]"
+                :title="tx('带原因唤醒一期（外部事件触发），结果必推', 'Wake once with a reason (external event); result is always delivered', 'Despertar com motivo (evento externo); resultado sempre entregue', 'कारण सहित एक बार जागें (बाहरी घटना); परिणाम हमेशा भेजा जाएगा')"
+                @click.stop="wakeTaskFromUser(g.schedule.id)"
+              >
+                {{ tx("事件唤醒", "Wake", "Despertar", "जागृति") }}
               </button>
               <button class="notify-btn" type="button" @click.stop="toggleTask(g.schedule.id)">
                 {{ g.schedule.enabled ? tx("暂停", "Pause", "Pausar", "रोकें") : tx("启用", "Resume", "Retomar", "फिर से चलाएँ") }}

@@ -80,6 +80,7 @@ import {
   setSkillEnabled,
   updateLocalSkill,
 } from "./skills.js";
+import { invalidateSubagentCache, listSubagentTypes } from "./subagents.js";
 import { hasRole } from "./roles.js";
 import {
   cancelTask,
@@ -1489,6 +1490,15 @@ export function createApp() {
     return c.json({ status });
   };
   app.post("/mcp/servers/:id/reload", reloadMcpServerById);
+
+  // 子代理定义热重载：清缓存并在下次读取时重扫 subagents/*.md。
+  // 路径不用 /chat/* 前缀，以便继承上面的管理令牌与限流（/chat/* 被显式豁免）。
+  app.post("/subagents/reload", (c) => {
+    const denied = adminDenied(c);
+    if (denied) return denied;
+    invalidateSubagentCache();
+    return c.json({ types: listSubagentTypes().map((s) => s.name) });
+  });
 
   // ---- 对话级 MCP 启用集（按对话持久化，不再是 cookie 级的全局启用集）----
   // 会话靠匿名 cookie 识别：首次访问要回写 cookie，否则每次请求都是新会话。

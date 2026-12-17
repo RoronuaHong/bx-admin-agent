@@ -42,6 +42,21 @@ export interface StreamReply {
     summarized?: boolean;
     toolResultsCleared: number;
     toolResultsOffloaded?: number;
+    toolFailures?: number;
+    synthesisRounds?: number;
+    toolRepeatMax?: number;
+    rounds?: number;
+    toolCalls?: number;
+    modelRetries?: number;
+    modelFallbacks?: number;
+    toolFusions?: number;
+    pseudoCallRetries?: number;
+    groundingRetries?: number;
+    groundingVerifications?: number;
+    ungrounded?: boolean;
+    classifierCalls?: number;
+    classifierFailures?: number;
+    costTokens?: number;
   };
   todos?: TodoItem[];
   charts?: ChartSpec[];
@@ -137,6 +152,7 @@ export function applyStreamEvent<T extends StreamReply>(
       server: event.server,
       args: event.args,
       status: "running",
+      startedAt: Date.now(),
     });
     host.openReasoning(reply.id);
     host.queueScrollIfCurrent(convId);
@@ -250,6 +266,22 @@ export function applyStreamEvent<T extends StreamReply>(
       summarized: event.summarized,
       toolResultsCleared: event.toolResultsCleared,
       toolResultsOffloaded: event.toolResultsOffloaded,
+      // 可观测统计：非零才有展示意义，零值也照常映射（展示层自行过滤，不在这里丢信息）。
+      toolFailures: event.toolFailures,
+      synthesisRounds: event.synthesisRounds,
+      toolRepeatMax: event.toolRepeatMax,
+      rounds: event.rounds,
+      toolCalls: event.toolCalls,
+      modelRetries: event.modelRetries,
+      modelFallbacks: event.modelFallbacks,
+      toolFusions: event.toolFusions,
+      pseudoCallRetries: event.pseudoCallRetries,
+      groundingRetries: event.groundingRetries,
+      groundingVerifications: event.groundingVerifications,
+      ungrounded: event.ungrounded,
+      classifierCalls: event.classifierCalls,
+      classifierFailures: event.classifierFailures,
+      costTokens: event.costTokens,
     };
   } else if (event.type === "cancelled") {
     // 任务被抢占 / 用户中止（服务端 cancelTask 发 cancelled 事件）：把对应气泡标记「已停止」。

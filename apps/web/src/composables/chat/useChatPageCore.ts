@@ -79,6 +79,7 @@ import {
   createChatSchedule,
   deleteChatSchedule,
   runChatSchedule,
+  wakeChatSchedule,
   restartChatSchedule,
   deleteConversation as apiDeleteConversation,
   deleteNotifyChannel,
@@ -1090,6 +1091,38 @@ async function runTaskNow(id: string) {
     delete next[id];
     runningNow.value = next;
   }
+}
+
+/**
+ * 事件唤醒一期：走专用 /wake 端点，带上唤醒原因。
+ * 与「立即执行」共用 runningNow 防重入；reason 由 UI 收集后传入，空串也允许（服务端填缺省）。
+ * 用户触发必推本期结果（服务端 userTriggered 判定），这是与自动 tick 的关键区别。
+ */
+async function wakeTask(id: string, reason: string) {
+  if (runningNow.value[id]) return;
+  runningNow.value = { ...runningNow.value, [id]: true };
+  try {
+    const updated = await wakeChatSchedule(id, reason);
+    tasks.value = tasks.value.map((x) => (x.id === updated.id ? { ...x, ...updated, runs: updated.runs || x.runs } : x));
+  } catch (err) {
+    window.alert(err instanceof Error ? err.message : String(err));
+  } finally {
+    const next = { ...runningNow.value };
+    delete next[id];
+    runningNow.value = next;
+  }
+}
+
+/** 事件唤醒的 UI 入口：弹出原因输入；取消则不触发，空串交给服务端填缺省。 */
+async function wakeTaskFromUser(id: string) {
+  const reason = window.prompt(tx(
+    "事件唤醒原因（会写进本期任务的开头，便于区分自动检查）：",
+    "Wake reason (prepended to this run so it's distinct from an automatic check):",
+    "Motivo do despertar (anexado a esta execução):",
+    "जागृति कारण (इस रन की शुरुआत में जोड़ा जाएगा):",
+  ));
+  if (reason === null) return; // 用户取消
+  await wakeTask(id, reason.trim());
 }
 
 /** 重启任务：清掉卡在「即将执行」的陈旧请求、重新启用、并触发一期运行。 */
@@ -3850,6 +3883,19 @@ function stepStatusText(status: StepStatus): string {
   return tx("执行中", "running", "executando", "चल रहा है");
 }
 
+/**
+ * running 步骤的"已执行 Ns"文案：长工具（如服务端翻页计数）没有中间事件，
+ * 本地计时让用户知道它在跑而不是卡住。clock 参数仅为触发每秒重渲染（复用现有 nowClock），
+ * 不参与计算；>60s 显示 MmSs。纯展示，不改工具状态机。
+ */
+function stepElapsedText(step: ToolStep, _clock: string): string {
+  const base = stepStatusText(step.status);
+  if (step.status !== "running" || !step.startedAt) return base;
+  const sec = Math.max(0, Math.floor((Date.now() - step.startedAt) / 1000));
+  const elapsed = sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m${String(sec % 60).padStart(2, "0")}s`;
+  return `${base} · ${elapsed}`;
+}
+
 /** 子代理状态点：与步骤共用一套语义配色（运行中动效 / 出错红 / 取消灰 / 完成绿）。 */
 function subagentDotClass(status: SubagentStatus): string {
   if (status === "running") return "running";
@@ -3879,6 +3925,21 @@ function usageText(usage: NonNullable<Bubble["usage"]>): string {
   if (usage.toolResultsOffloaded) {
     parts.push(`${tx("已卸载到工作区", "offloaded", "transferidas", "ऑफलोड की गई")} ${usage.toolResultsOffloaded}`);
   }
+  // 本轮执行统计（可观测）：只显示非零项，避免每轮都刷一长串零。
+  if (usage.rounds) parts.push(`${tx("轮次", "rounds", "rodadas", "चक्र")} ${usage.rounds}`);
+  if (usage.toolCalls) parts.push(`${tx("工具调用", "tool calls", "chamadas", "टूल कॉल")} ${usage.toolCalls}`);
+  if (usage.toolFailures) parts.push(`${tx("工具失败", "tool failures", "falhas", "टूल विफल")} ${usage.toolFailures}`);
+  if (usage.synthesisRounds) parts.push(`${tx("综合轮", "synthesis", "síntese", "संश्लेषण")} ${usage.synthesisRounds}`);
+  if (usage.toolRepeatMax && usage.toolRepeatMax > 1) {
+    parts.push(`${tx("单工具最多", "max repeat", "rep. máx.", "अधिकतम")} ${usage.toolRepeatMax}`);
+  }
+  // 韧性 / 接地：重试、降级、护栏纠正——这些非零时才是值得用户知道的信号。
+  if (usage.modelRetries) parts.push(`${tx("模型重试", "retries", "retentativas", "पुनःप्रयास")} ${usage.modelRetries}`);
+  if (usage.modelFallbacks) parts.push(`${tx("模型降级", "fallbacks", "substituições", "फ़ॉलबैक")} ${usage.modelFallbacks}`);
+  if (usage.groundingRetries) parts.push(`${tx("接地补取", "grounding retries", "reforços", "ग्राउंडिंग")} ${usage.groundingRetries}`);
+  if (usage.pseudoCallRetries) parts.push(`${tx("伪调用纠正", "pseudo-call fixes", "correções", "सुधार")} ${usage.pseudoCallRetries}`);
+  if (usage.classifierCalls) parts.push(`${tx("分类调用", "classifier", "classificador", "वर्गीकरण")} ${usage.classifierCalls}`);
+  if (usage.ungrounded) parts.push(tx("无据收束", "ungrounded", "sem evidência", "बिना आधार"));
   return parts.join(" · ");
 }
 
@@ -4268,6 +4329,8 @@ const bubbleContext = {
   stepKey,
   stepClass,
   stepStatusText,
+  stepElapsedText,
+  nowClock,
   toolDisplayName,
   showToolServer,
   stepSummary,
@@ -4286,7 +4349,7 @@ const bubbleContext = {
   workspaceDownloadUrl,
 } satisfies BubbleContext;
 
-if (import.meta.env.DEV && Object.keys(bubbleContext).length !== 41) {
+if (import.meta.env.DEV && Object.keys(bubbleContext).length !== 43) {
   throw new Error(`bubbleContext key count changed: ${Object.keys(bubbleContext).length}`);
 }
 
@@ -4374,6 +4437,7 @@ return {
   createChatSchedule,
   deleteChatSchedule,
   runChatSchedule,
+  wakeChatSchedule,
   restartChatSchedule,
   apiDeleteConversation,
   deleteNotifyChannel,
@@ -4533,6 +4597,8 @@ return {
   removeTask,
   runningNow,
   runTaskNow,
+  wakeTask,
+  wakeTaskFromUser,
   restartTask,
   runStatusFilter,
   runMatchesFilter,
@@ -4927,6 +4993,7 @@ return {
   formatBytes,
   stepClass,
   stepStatusText,
+  stepElapsedText,
   subagentDotClass,
   subagentStatusText,
   usageText,

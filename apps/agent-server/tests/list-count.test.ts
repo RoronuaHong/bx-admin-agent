@@ -503,6 +503,41 @@ test("首屏结构解析失败会去掉字段投影再放宽重取一次", async
   expect((seen[1]!.query_params as Record<string, unknown>).fields).toBeUndefined();
 });
 
+test("墙钟上限：慢列表超时后返回不完整报告，保留已扫页统计但不当成完整计数", async () => {
+  const delays = [0, 0, 30, 30]; // 第 3 页起每页 30ms，配合很短的 deadline 触发页后检查
+  let i = 0;
+  const report = await countPagedList(
+    request({ maxPages: 50, deadlineAt: Date.now() + 45 }),
+    async () => {
+      await new Promise((r) => setTimeout(r, delays[Math.min(i, delays.length - 1)]!));
+      i += 1;
+      return page([row(`id${i}`, FROM + i * 1000)], true); // 永远 more=true
+    },
+  );
+  expect(report.complete).toBe(false);
+  expect(report.reason).toContain("总时长上限");
+  expect(report.pages).toBeGreaterThan(0);
+  expect(report.unique).toBeGreaterThan(0); // 部分统计保留
+  // 不完整报告不输出条数与小时计数，避免被当成"没超过阈值"
+  const text = formatCountReport(report);
+  expect(text).toContain("complete: false");
+  expect(text).not.toMatch(/^unique:/m);
+});
+
+test("墙钟上限：整次重试共享同一截止点，超时后不再重试", async () => {
+  let calls = 0;
+  const report = await countListWithRetries(
+    request({ deadlineAt: Date.now() - 1 }), // 已过期
+    async () => {
+      calls += 1;
+      return { text: "nope", isError: true };
+    },
+  );
+  expect(calls).toBe(0); // 截止点已过，首轮循环顶就超时，一次页都不取、更不重试
+  expect(report.complete).toBe(false);
+  expect(report.reason).toContain("总时长上限");
+});
+
 test("嵌套信封的 more_data_available 参与翻页判断", async () => {
   const calls: number[] = [];
   const report = await countPagedList(request({ timeZone: "UTC" }), async (args) => {

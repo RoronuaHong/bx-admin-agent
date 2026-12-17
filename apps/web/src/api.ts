@@ -545,6 +545,11 @@ export async function reloadMcpServer(id: string): Promise<McpServerStatus> {
   return data.status;
 }
 
+/** 热重载子代理定义（subagents/*.md）：清缓存并重扫，返回生效的类型名。需管理令牌。 */
+export async function reloadSubagents(): Promise<{ types: string[] }> {
+  return jsonFetch("/agent/subagents/reload", { method: "POST" }) as Promise<{ types: string[] }>;
+}
+
 export async function fetchChatMcpServers(
   conversationId?: string,
 ): Promise<{ available: McpServerStatus[]; enabled: string[] }> {
@@ -907,6 +912,15 @@ export async function runChatSchedule(id: string, reason?: string): Promise<Sche
   return data.schedule;
 }
 
+/** 事件唤醒：走专用 /wake 端点，reason 为空时服务端填「外部事件」。用户触发必推本期结果。 */
+export async function wakeChatSchedule(id: string, reason?: string): Promise<ScheduleDto> {
+  const data = (await jsonFetch(`/agent/chat/schedules/${encodeURIComponent(id)}/wake`, {
+    method: "POST",
+    body: JSON.stringify(reason ? { reason } : {}),
+  })) as { schedule: ScheduleDto };
+  return data.schedule;
+}
+
 /** 重启任务：清掉卡在「即将执行」的陈旧请求、重新启用、并触发一期运行。 */
 export async function restartChatSchedule(id: string): Promise<ScheduleDto> {
   const data = (await jsonFetch(`/agent/chat/schedules/${encodeURIComponent(id)}/restart`, {
@@ -1009,4 +1023,87 @@ export async function fetchTraceRuns(limit = 50): Promise<{ release?: string; ru
     runs?: RunTraceDto[];
   };
   return { release: data.release, runs: data.runs || [] };
+}
+
+// ---- 可观测端点封装（2026-12-17）：后端已暴露，前端此前只接了 trace/runs ----
+// 仅封装调用与返回形状，不含 UI；是否上展示层由产品决定。
+export interface SpanTraceDto {
+  spanId: string;
+  kind?: string;
+  name?: string;
+  start?: number;
+  durationMs?: number;
+  [key: string]: unknown;
+}
+export async function fetchTraceSpans(runId: string): Promise<{ runId: string; spans: SpanTraceDto[] }> {
+  const data = (await jsonFetch(`/agent/chat/trace/spans?runId=${encodeURIComponent(runId)}`)) as {
+    runId?: string;
+    spans?: SpanTraceDto[];
+  };
+  return { runId: data.runId || runId, spans: data.spans || [] };
+}
+
+export async function fetchMetrics(days = 7): Promise<string> {
+  const res = await fetch(`/agent/chat/metrics?days=${encodeURIComponent(String(days))}`, { credentials: "include" });
+  if (!res.ok) throw new ApiError(`HTTP ${res.status}`, { status: res.status });
+  return res.text();
+}
+
+export async function fetchEvalRuns(limit = 100): Promise<{ release?: string; evals: unknown[] }> {
+  const data = (await jsonFetch(`/agent/chat/eval/runs?limit=${encodeURIComponent(String(limit))}`)) as {
+    release?: string;
+    evals?: unknown[];
+  };
+  return { release: data.release, evals: data.evals || [] };
+}
+
+export async function fetchEvalSummary(days = 7): Promise<{ release?: string; summary: unknown }> {
+  const data = (await jsonFetch(`/agent/chat/eval/summary?days=${encodeURIComponent(String(days))}`)) as {
+    release?: string;
+    summary?: unknown;
+  };
+  return { release: data.release, summary: data.summary || {} };
+}
+
+export async function fetchAnomalies(limit = 50): Promise<{ release?: string; anomalies: unknown[] }> {
+  const data = (await jsonFetch(`/agent/chat/anomalies?limit=${encodeURIComponent(String(limit))}`)) as {
+    release?: string;
+    anomalies?: unknown[];
+  };
+  return { release: data.release, anomalies: data.anomalies || [] };
+}
+
+export async function fetchAutonomy(): Promise<{ release?: string; autonomy: unknown }> {
+  const data = (await jsonFetch("/agent/chat/autonomy")) as { release?: string; autonomy?: unknown };
+  return { release: data.release, autonomy: data.autonomy || {} };
+}
+
+export async function fetchMcpProvenance(): Promise<unknown> {
+  return jsonFetch("/agent/mcp/provenance");
+}
+
+export async function fetchOutputSchemas(): Promise<{ schemas: unknown[] }> {
+  const data = (await jsonFetch("/agent/chat/output-schema")) as { schemas?: unknown[] };
+  return { schemas: data.schemas || [] };
+}
+
+export async function fetchCostSummary(days = 7): Promise<unknown> {
+  return jsonFetch(`/agent/chat/cost/summary?days=${encodeURIComponent(String(days))}`);
+}
+
+export interface AuditEventDto {
+  at?: number;
+  decision?: string;
+  tool?: string;
+  reason?: string;
+  [key: string]: unknown;
+}
+export async function fetchAuditEvents(opts: { decision?: string; limit?: number; fromDay?: string } = {}): Promise<{ events: AuditEventDto[] }> {
+  const params = new URLSearchParams();
+  if (opts.decision) params.set("decision", opts.decision);
+  if (opts.limit) params.set("limit", String(opts.limit));
+  if (opts.fromDay) params.set("fromDay", opts.fromDay);
+  const qs = params.toString();
+  const data = (await jsonFetch(`/agent/chat/audit${qs ? `?${qs}` : ""}`)) as { events?: AuditEventDto[] };
+  return { events: data.events || [] };
 }

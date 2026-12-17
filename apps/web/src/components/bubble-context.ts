@@ -34,6 +34,8 @@ export interface BubbleContext {
   stepKey: (b: Bubble, step: ToolStep) => string;
   stepClass: (status: StepStatus) => string;
   stepStatusText: (status: StepStatus) => string;
+  stepElapsedText: (step: ToolStep, clock: string) => string;
+  nowClock: { value: string };
   toolDisplayName: (name: string, locale: UiLocale) => string;
   showToolServer: (name: string, server?: string) => boolean;
   stepSummary: (step: ToolStep) => string;
