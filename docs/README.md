@@ -16,8 +16,8 @@
 
 ### [OPEN_ITEMS.md](./OPEN_ITEMS.md)
 - **定位**：全仓未完成事项的唯一汇总入口（2026-12-09 全量梳理 87 份文档后建立），按 BI/数据正确性、技能/Agent、MCP/连接器、验证/评测、基础设施、文档一致性、其它测试与护栏分组。
-- **覆盖**：每项含状态、缺什么/阻塞、依赖/负责人、主来源与重复来源；顶部记录 2026-12-09 已闭环项与两处状态更正（技能仍全局关闭、`.env` 已填 BI_API_KEY）。
-- **状态**：🆕 2026-12-09 新建；只列未完成项，具体推进条件以各主来源文档为准。
+- **覆盖**：每项含状态、缺什么/阻塞、依赖/负责人、主来源与重复来源；顶部记录闭环项与状态更正（技能已恢复启用、`.env` 已填 BI 凭据但本环境访问超时）。
+- **状态**：🆕 2026-12-09 新建，2026-12-16 复核更新；只列未完成项，具体推进条件以各主来源文档为准。
 
 ### [best-practice-alignment-review.md](./best-practice-alignment-review.md)
 - **定位**：2026-09-30 全项目逐步对照（千问办公 / CodeBuddy CLI / WorkBuddy / ChatGPT Monitoring）。
@@ -27,7 +27,7 @@
 ### [artifact-delivery-plan.md](./artifact-delivery-plan.md)
 - **定位**：产物交付闭环（模型生成文件 → 用户真能拿到）的设计与落地记录；也是后续「命令执行治理」「配置缓存」修复的承载文档。
 - **覆盖**：§1–2 断链核查 · §4 形态判定（内置/MCP/Skill/定时任务）· §10 v2 格式扩展 · §11 报告式导出 + 手写 HTML 零外链护栏 · §12 全对话审计与上下文工程全链路对照 · §13 `run_command` 治理 · §14 配置热重载缓存失效键。
-- **现行落点**：`export_data`（8 种格式，`builtins.ts`）· 下载端点（`app.ts` `GET .../files/download`）· `artifact` 事件（`packages/shared`）· `fs_write` 写 `.html` 下发卡片 · `externalRefHint` · `wrapUpWith`（轮次耗尽补位收尾）· `repeatCallHint` + `executedSigRounds` · `appendRoundTrace` · `decodeShellBytes` / `truncateShellOutput`。
+- **现行落点**：`export_data`（9 种格式，含 2026-11-24 落地的 `pptx`，`builtins.ts`）· 下载端点（`app.ts` `GET .../files/download`）· `artifact` 事件（`packages/shared`）· `fs_write` 写 `.html` 下发卡片 · `externalRefHint` · `wrapUpWith`（轮次耗尽补位收尾）· `repeatCallHint` + `executedSigRounds` · `appendRoundTrace` · `decodeShellBytes` / `truncateShellOutput`。
 - **状态**：✅ 现行（2026-09-24 复核，顶部主状态表 13 项）。
 - **注意**：第 4 项（`fs_delete` / 上传入工作区 / 定时任务工具化）**2026-09-24 全部落地**——`fs_delete` 见 §15、上传附件进工作区见 §16、定时任务工具化见 §17。以 `builtins.ts` 的 `BUILTIN_RISK` 登记表为准，内置工具共 **30** 条登记 / 30 个工具定义（**28** 个在 `execBuiltin` 分发，`task` / `search_tools` 在 `chat.ts` 循环内处理）——2026-11-12 复核更正，早期「24 个 / 22 个」与「27 条 / 25 个」口径均作废；第 5 项 `run_script` / `image_gen` **已落地**并纳入统一交付物护栏（§11.8 / `DELIVERABLE_GUARDRAILS.md`；早期「维持暂缓」口径作废，2026-09-28 复核更正）。
 
@@ -56,14 +56,14 @@
 - **定位**：bi（Metabase）取数通道上 **SQL 怎么写** 的权威口径——20 条 lint 判据 + §2.9 一条非 lint 业务时点规则、改法示例、实测审计数据、实现坑。
 - **覆盖**：两道闸门的分工（只读 fail-closed vs 写法体检 fail-open）· 四类判据（结果集有界 / 扫描代价 / **正确性** / 引擎实践）· 元数据语句的例外 · 不由静态体检覆盖的「未跑完的一天」（§2.9）· 审计脚本与局限。
 - **现行落点**：`scripts/sql-lint-common.mjs`（判据唯一实现）· `scripts/sql-readonly-common.mjs`（只读）· `scripts/metabase-mcp.mjs` 的 `runSql` / `construct_query`（回灌）· `skills/business-data-query/SKILL.md` 的「SQL 怎么写」。
-- **回归**：`tests/sql-lint.test.ts`（13 例，含不误伤与 fail-open 反向约束）· 现行回归入口统一为 `pnpm test`。原审计脚本 `scripts/_audit-bi-sql.mjs` 已不在仓库（2026-11-12 核对），勿再照抄其命令。
+- **回归**：`tests/sql-lint.test.ts`（现行 **27 例**，含不误伤与 fail-open 反向约束；早期 13 例为快照）· 现行回归入口统一为 `pnpm test`。原审计脚本 `scripts/_audit-bi-sql.mjs` 已不在仓库（2026-11-12 核对），勿再照抄其命令。
 - **评测集**：`tests/fixtures/text2sql-bi-cases.json`（6 case，零业务词，每个 case 绑定真实测试名）+ `tests/text2sql-eval-fixture.test.ts`（fixture 不腐化门禁：绑定必须存在 + 零业务词自检）。
 - **状态**：🆕 2026-10-15 新建。
 
 ### [bi-data-accuracy-backlog.md](./bi-data-accuracy-backlog.md)
 - **定位**：数据工程师反馈「取数不对」后的根因梳理、优化待办与已实施改动记录，按口径层 / SQL 生成层 / 工具结果层 / 治理验证层分组。
 - **覆盖**：P0 技能恢复、口径签字、会员存量与首充实查、账号去重、国家维度；P1 过滤值 valueMatch、元数据、JOIN 预检、闸门误伤、卡片后门；P2 skill 触发、BI 冒烟、A/B 重跑、交付纪律；§4 模型/代码职责清单与 S-1～S-5 技能文本问题；§5 影响面分类与已实施优化。
-- **状态**：🆕 2026-12-09 新建并更新；A/B 类低风险优化（技能文本 + 文档）已实施，`bi-tool-ergonomics` + `skills-local` 26/26 通过；**未做实时数据复算**，具体错数仍需原始提问 / SQL / 正确口径输入后定位；C 类运行时改动待业务签字 / 凭据 / 评审。
+- **状态**：🆕 2026-12-09 新建，2026-12-16 复核；P0-1 技能恢复、S-1 门禁 E2E、P1-3 JOIN 预检、P1-4 截断/误译回归已闭环（相关 44 项 + 新增 E2E 通过）；**仍未做实时数据复算**，具体错数仍需原始提问 / SQL / 正确口径输入后定位；C 类运行时改动待业务签字 / 凭据 / 评审。
 
 ### [text2sql-text2api-plan.md](./text2sql-text2api-plan.md)
 - **定位**：bi（text2sql）/ yapi（text2api）两类取数通道的最佳实践对齐。
@@ -252,9 +252,9 @@
 ## 五、已知文档缺口（挂账）
 
 1. ~~**仓库根无 `README.md`**~~ → ✅ **已补齐（2026-09-24）**：根 [`README.md`](../README.md) 覆盖工程结构、
-   快速开始、端口与关键环境变量、内置工具清单（21 为 2026-09-24 快照，现行 30，见根 README §4）、五条项目红线。本文只管「文档怎么读」。
+   快速开始、端口与关键环境变量、内置工具清单（现行 30，见根 README §4）、五条项目红线。本文只管「文档怎么读」。
 2. 标「未复核 / 未逐条复核」的三份文档（`text2sql-text2api-plan.md`、`conversation-state-plan.md`、`movie-mobile-ui-plan.md`）**已于 2026-09-24 完成对齐复核**（关键声明逐项比对代码，修正了若干 stale 脚本引用与措辞偏差；见各文档状态行）。
-3. `project-review.html` 部分过时：2026-09-28 已把**事实性内容**（§1 技术栈、§2 体量、§3 起源码行号引用、§8 工具清单、A 章工程配套、MCP/RAG 缓存口径）刷新到 `d9db377`；各章叙述性段落（知识点 / 业界对照 / 偏离汇总）以 `cc6c7a6` 为底稿，**已按 Anthropic《Effective context engineering for AI agents》补齐上下文四项**（跨轮重复观察提示、预算耗尽补位收尾、逐轮 trace、产物零外链），并补 §13 客服角色与 `orders` 示例数据源；尚未逐段复核的是与各章正文细节无关的历史观点表述。
+3. `project-review.html` 部分过时：2026-09-28 已把**事实性内容**（§1 技术栈、§2 体量、§3 起源码行号引用、§8 工具清单、A 章工程配套、MCP/RAG 缓存口径）刷新到 `d9db377`；各章叙述性段落（知识点 / 业界对照 / 偏离汇总）以 `cc6c7a6` 为底稿，**已按 Anthropic《Effective context engineering for AI agents》补齐上下文四项**（跨轮重复观察提示、预算耗尽补位收尾、逐轮 trace、产物零外链），并补 §13 客服角色与 `orders` 示例数据源；尚未逐段复核的是与各章正文细节无关的历史观点表述（已在 HTML 文首加历史快照提示，当前结论以本文与各专题文档为准）。
 4. 多数计划文档里的**行号引用**会漂移，已在效力约定第 1 条统一说明（先搜函数名）。
 
 ---

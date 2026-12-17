@@ -87,7 +87,7 @@ G1-G5 全部红线（G5 只验「流程收束」不验「业务目标达成」�
 ②业务词写死违反 AGENT_CHARTER「禁止写死」红线。状态：**已失效 + 违规，不纳入任何闸门**，
 保留文件仅供追溯。教训：评测资产本身也需被评测，否则会积累「永远红但没人管」的死脚本。
 
-> **⚠️ 2026-09-26 校正**：本节写于 09-04，当时 `eval-core.mjs` / `eval-trace-gate.mjs` 为门禁主力。现状（见 `agent-infrastructure.md` §11）旧 G1-G6 harness 已**归档**（备份在 `.data/trash-20260916/code/scripts`，与当前瘦身后契约不一致，未原样恢复）；现行评测门禁为 `scripts/_movie-grounding-gate.mjs`（movie 角色事实型夹具，G1/G2/G7-A~D）+ `tests/grounding-guard.test.ts`（11 例进程内），意图路由旧脚本 `eval-intent-routing.mjs` 仍失效排除。回归入口统一为 `pnpm test`（`apps/agent-server/tests/*.test.ts`）。
+> **⚠️ 2026-09-26 校正**：本节写于 09-04，当时 `eval-core.mjs` / `eval-trace-gate.mjs` 为门禁主力。现状（见 `agent-infrastructure.md` §11）旧 G1-G6 harness 已**归档**（备份在 `.data/trash-20260916/code/scripts`，与当前瘦身后契约不一致，未原样恢复）；当时的评测门禁为 `scripts/_movie-grounding-gate.mjs`（movie 角色事实型夹具，G1/G2/G7-A~D）+ `tests/grounding-guard.test.ts`（11 例进程内），意图路由旧脚本 `eval-intent-routing.mjs` 仍失效排除。**2026-12-17 复核**：`_movie-grounding-gate.mjs` 已随 2026-09 调试脚本清理移除（全仓 0 命中），勿照抄，现行回归入口为 `pnpm test`（`apps/agent-server/tests/*.test.ts`），门禁口径见 `tests/grounding-guard.test.ts`。
 
 > **✅ 2026-10-14 补齐「真实回归集缺位」**：原 §5 遗留的「缺真实回归集」已由
 > [`agent-stall-incident-20261014.md`](../agent-stall-incident-20261014.md) §6 的四层方案落地——

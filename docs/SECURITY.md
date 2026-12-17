@@ -281,6 +281,7 @@ stdio 传输会 `spawn` 任意命令。命令白名单（`MCP_ALLOWED_COMMANDS`�
 - `pnpm audit` 在本机默认 registry（npmmirror）不可用（无安全公告端点），必须用：`pnpm audit --registry=https://registry.npmjs.org`（已写入根 `package.json` 的 `audit` 脚本）。
 - 传递依赖覆盖写在 `pnpm-workspace.yaml` 的 `overrides:`（pnpm 11 起不再读取 `package.json` 的 `pnpm.overrides`）。
 - 关键修复历史：hono（parseBody 无界嵌套 / 查询串解析 / jsx 未转义 XSS）、dompurify（afterSanitize 游离子树事件处理器 DOM XSS）、markdown-it 15.0.0 的 linkify 二次复杂度（回退 14.x）。
+- 2026-12-16 实测审计：通过 overrides 修 `cross-spawn` / `unzipper`，直接升 `mongodb@^7.9.0`、`dompurify@^3.5.0`；全量审计从 9 条降到 1 条 moderate——`glob@7.2.0`（`exceljs → archiver/archiver-utils` 传递，patched 需 major 14，强升会破坏 archiver-utils 的 glob v7 API，记为上游依赖例外，等 exceljs 升级）。
 - **SBOM（OWASP LLM05 / ASI06）**：`node scripts/gen-sbom.mjs` 产出 CycloneDX 1.5（默认 `.data/sbom.cdx.json`）。
   复用 `pnpm licenses list --prod --json` 的**已安装**清单（真实版本 + 许可证，比读声明范围更接近事实），
   只收生产依赖，零新依赖。出事时能立刻回答「我们受不受影响」，而不是临时翻 `node_modules`。

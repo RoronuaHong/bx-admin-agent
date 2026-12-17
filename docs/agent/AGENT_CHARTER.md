@@ -414,7 +414,7 @@ Step 6 渲染     render_table / summarize_chart  → 按 PC 列序与形态输�
 | API 调用 + 日志 | tools | `call_api` | ✅ 已上线 |
 | 澄清指标存储 | superpower | MongoDB `bx_agent_metrics` | ✅ 已上线 |
 | 上下文清除 | workflow | `clearSessionContext`, `/chat/context/clear` | ✅ 已上线 |
-| **输出字段对齐（PC 端对齐，多轮搜索校对）** | workflow + skill + MCP + tools + superpower | `get_page_schema` / `get_list_columns` / `read_field_mapping` / `grep_codebase` / `normalize_output` / `render_table` + `field-mapping.json` | 🔵 原则1.1 已定稿，列定义/写回显校对待补 |
+| **输出字段对齐（PC 端对齐，多轮搜索校对）** | workflow + skill + MCP + tools + superpower | `get_page_schema` / `get_list_columns` / `read_field_mapping` / `grep_codebase` / `normalize_output` / `render_table` + `field-mapping.json` | ✅ 方案 C 字段差异清单回喂已于 2026-08-26 落地并实测；原缺口所指 workflow 编排层已随 harness 化移除（见原则 1.1 的 2026-09-28 复核），本行工具清单为历史记录 |
 | **标准化输入解析（四元组）** | workflow + skill + MCP + tools + superpower | `submit_understood_intent` → `parse_intent`, `set_project`, `intentSchema` | ✅ 已上线 |
 | **PC 输出类型盘点** | skill + superpower | `PC_STRUCTURE_AND_OUTPUT_TYPES.md` | ✅ 文档已上线 |
 | **输出形态 skills/tools** | skill + tools + MCP | `pc-output-formats` 等 + `get_list_columns`/`render_table`/`summarize_chart_data`… | ✅ 已上线 |

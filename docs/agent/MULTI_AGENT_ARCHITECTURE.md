@@ -230,17 +230,19 @@ interface WorkerDef {
 
 ## 6. 待确认/待办
 
+> 2026-11-23 状态对齐：M0–M3 整体废止，下方与 Worker/Supervisor/Trace 权限投影相关的条目仅作历史留档，均不代表当前待办；当前架构见 [./CURRENT_ARCHITECTURE.md](./CURRENT_ARCHITECTURE.md)。
+
 - [x] 测试/生产环境 API 地址盘点（2026-09-02，in2 4 个 env + h5 6 个 env，见 §4.1；地区维度=印度/巴西，墨西哥已去掉）
 - [ ] ⚠️ 确认生产环境网络可达性：生产域名=海外公网 HTTPS（vmovs.com / cinegatohd.tv），agent-server 服务器能否直连/需代理
 - [ ] 确认生产环境 token 来源（与测试环境是否同一登录体系）
 - [ ] 数据库 Agent 语义确认：直查 SQL 还是归后台 API Agent
 - [ ] 各领域 Agent 的权限边界（谁能用哪个 Agent / 哪个环境）
-- [ ] ~~门户级 Trace 权限投影（2026-09-07）~~ **未落地**：`canViewTrace` / `TRACE_*` 只存在于本文档，当前代码无对应权限模块；trace 仅按 ownerKey 过滤
-- [ ] ~~是否现在启动 M0（工具分组）~~ **未落地**（历史方案：`tools.ts` domain 标注 / `listAgentToolsForDomains` / `toolCatalogByDomain` 当前代码 0 命中）
-- [ ] ~~M1 实现 worker 级模型切换（`preferredModel`）~~ **未落地**（历史方案，当前代码 0 命中）
-- [ ] ~~**M1 收尾（2026-09-05）**~~ **未落地**（历史方案：`session.activeEnvironment` / `resolveBaseUrl` / META 可见等）
-- [ ] ~~**M1 路由完善（2026-09-05）**~~ **未落地**（历史评测脚本 `eval-m1-routing-natural.mjs` 已清理）
-- [ ] ~~**观影助手 Worker 方案（高优）**~~ **历史方案，未开工**；当前观影为角色 + 技能 + MCP，非独立 Worker。
+- [x] ~~门户级 Trace 权限投影（2026-09-07）~~ **已废止（未落地）**：`canViewTrace` / `TRACE_*` 只存在于本文档，当前代码无对应权限模块；trace 仅按 ownerKey 过滤
+- [x] ~~是否现在启动 M0（工具分组）~~ **已废止（未落地）**（历史方案：`tools.ts` domain 标注 / `listAgentToolsForDomains` / `toolCatalogByDomain` 当前代码 0 命中）
+- [x] ~~M1 实现 worker 级模型切换（`preferredModel`）~~ **已废止（未落地）**（历史方案，当前代码 0 命中）
+- [x] ~~**M1 收尾（2026-09-05）**~~ **已废止（未落地）**（历史方案：`session.activeEnvironment` / `resolveBaseUrl` / META 可见等）
+- [x] ~~**M1 路由完善（2026-09-05）**~~ **已废止（未落地）**（历史评测脚本 `eval-m1-routing-natural.mjs` 已清理）
+- [x] ~~**观影助手 Worker 方案（高优）**~~ **已废止（历史方案，未开工）**；当前观影为角色 + 技能 + MCP，非独立 Worker。
 
 ---
 

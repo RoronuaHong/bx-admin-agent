@@ -151,11 +151,9 @@
 2. **正确性类判据在真实样本上 0 命中**。它们是**预防**（防未来模型退化），不是修当前问题。
    不要拿「补了 6 条规则」当成修了 6 个缺陷——其中只有 3 类在实测里真的命中过。
 
-复跑审计（对任意批次产物重新体检）：
-
-```
-node scripts/_audit-bi-sql.mjs
-```
+复跑审计（对任意批次产物重新体检）：当时的命令为 `node scripts/_audit-bi-sql.mjs`，
+但**该脚本与 `_bi-replay.mjs` 已随 2026-09 调试脚本清理移除，命令勿再照抄**（2026-12-17 核对，
+全仓 0 命中）；现行回归入口统一为 `pnpm test` + `tests/sql-lint.test.ts`。以下为当时的口径留档：
 
 > 局限：复跑产物里记录的 SQL 参数**被截断到 300 字符**，超长 SQL 的问题会被低估。
 > 要精确统计需提高 `_bi-replay.mjs` 里的 `argsPreview` 上限。
@@ -183,8 +181,8 @@ node scripts/_audit-bi-sql.mjs
 | `scripts/sql-lint-common.mjs` | 20 条判据的**唯一实现**（共享单源，适配器与后续服务端复用同一份） |
 | `scripts/metabase-mcp.mjs` · `runSql` | 执行类入口统一回灌体检结论（`run_native_query` / `execute_sql` / `query` 的 SQL 分支共用） |
 | `scripts/metabase-mcp.mjs` · `construct_query` | **执行前**就给出体检结论——「先确认口径再执行」这一环 |
-| `tests/sql-lint.test.ts` | 25 例，覆盖每条判据 + 两组反向约束（不误伤、fail-open） |
-| `scripts/_audit-bi-sql.mjs` | 对复跑产物重新体检的审计脚本 |
+| `tests/sql-lint.test.ts` | 现行 **27 例**（早期 25 例为快照），覆盖每条判据 + 两组反向约束（不误伤、fail-open） |
+| `scripts/_audit-bi-sql.mjs`（已移除） | 对复跑产物重新体检的审计脚本；脚本已随 2026-09 清理删除，勿照抄，回归走 `pnpm test` |
 
 ## 6. 评测集（这个实例在不在里面）
 

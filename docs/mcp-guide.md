@@ -373,7 +373,7 @@ MCP_BUILTIN_SERVERS=[{"id":"remote-api","label":"内部接口","transport":"http
 
 **两个实现坑（测试当场抓出，已留档）**：① 判据若跑在剥掉字符串字面量的文本上，`LIKE '%x%'` 的模式会被抹掉 → 该规则形同虚设（现另留"只去注释、保留字面量"的文本专供 `LIKE`）；② `GROUP BY 1,2` 是合法序号写法，按列名比对会**误报**（现识别到全序号就放弃判定）。③ `SHOW TABLES` / `DESCRIBE` / `system.*` 不适用行级规则，否则大量误杀。
 
-落点：`runSql`（执行类入口统一回灌）与 `construct_query`（**执行前**就给结论）。回归 `tests/sql-lint.test.ts` 13 例，含"不误伤"与"fail-open"两组反向约束。审计脚本 `scripts/_audit-bi-sql.mjs`。
+落点：`runSql`（执行类入口统一回灌）与 `construct_query`（**执行前**就给结论）。回归 `tests/sql-lint.test.ts` 现行 **27 例**（早期 13 例为快照），含"不误伤"与"fail-open"两组反向约束。当时的审计脚本 `scripts/_audit-bi-sql.mjs` 已随 2026-09 调试脚本清理移除（2026-12-17 核对，全仓 0 命中），勿再照抄；现行回归入口为 `pnpm test`。
 
 ### 大结果卸载的取回协议（2026-10-15）
 

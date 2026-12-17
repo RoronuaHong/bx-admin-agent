@@ -309,7 +309,7 @@
 
 ### 12.5 复测发现：工具「下发」不等于模型「会用」（2026-10-15）
 
-原始多维分析问题（多国家 × 多指标 × 两档时间窗 × 渠道 × 归因）用 auto 模型实测，**逐事件记录**（`scripts/_bi-replay.mjs`，落 `bi-replay-*.jsonl`）。
+原始多维分析问题（多国家 × 多指标 × 两档时间窗 × 渠道 × 归因）用 auto 模型实测，**逐事件记录**（当时的 `scripts/_bi-replay.mjs`，落 `bi-replay-*.jsonl`；该脚本已随 2026-09 调试脚本清理移除，勿照抄）。
 
 **第一个坑是部署验证本身给的假绿**：改完适配器只重启了进程，但 hub 有 **24 小时磁盘工具清单缓存**（`MCP_TOOL_CACHE_FRESH_MS`），重启不失效。第 1 次复跑日志仍是 `ready=bi(9)`——新工具压根没进模型上下文，而我用「另起进程直连探针」看到 14 个，据此误判已部署。`POST /mcp/servers/bi/reload` 后才真正 14 个。**判据**：以 reload 返回的 `tools` 数量为准。
 
@@ -369,7 +369,7 @@
 
 1. **在决策点加主动护栏**替代被动描述：例如「本轮已读 N 个提问定义但一次都没执行」时回灌一句提示。这是本例剩下的最大缺口。**技术前提已查清并锁进测试**：不能靠自定义 MCP 注解声明工具角色——`@modelcontextprotocol/sdk` 的 `ToolAnnotationsSchema` 是不带 passthrough 的 `z.object`，未声明字段会被 zod 静默剥掉（`tests/bi-tool-ergonomics.test.ts` [P]）。真要做必须另开配置通道（如仿 `toolRisks` 加一个 per-tool 角色字段）。
 2. `run_tool_code` 的语言错配预检**只报不改**——可以进一步做「自动按检测到的语言纠正后重跑一次」，但那等于替模型猜意图，需谨慎评估。
-3. 复跑脚本 `scripts/_bi-replay.mjs` 目前只记录不判定；可把它接进 `eval-trace-gate`，让"新工具 0 调用 / fs_read 捞回次数"成为长期回归指标而不是一次性观察。
+3. 当时的复跑脚本 `scripts/_bi-replay.mjs` 只记录不判定（该脚本已随 2026-09 调试脚本清理移除，勿照抄）；其思路（"新工具 0 调用 / fs_read 捞回次数"作为长期回归指标）如需落地应新建脚本并接入现行 `pnpm test` 回归。
 
 ### 12.7 「给模型一条规则」本身就是一次回归（2026-10-15 第二次复测）
 
@@ -471,7 +471,7 @@
 
 #### 13.6 复杂用例电池 + 通用型修复（2026-10-15）
 
-用户要求先以复杂用例压一遍护栏、再参考最佳实践做**通用型**（零业务词、结构性）优化。构造 `scripts/_complex-battery.mjs` 覆盖只读闸 / SQL 体检 / 跨库列检索共 39 个复杂用例（CTE、窗口函数、多 JOIN、子查询、UNION 形态、列式函数、表值函数、元数据查询、字面量/注释陷阱、注入转义），结果 38/39 通过，暴露并修复一处通用型不一致：
+用户要求先以复杂用例压一遍护栏、再参考最佳实践做**通用型**（零业务词、结构性）优化。当时构造 `scripts/_complex-battery.mjs` 覆盖只读闸 / SQL 体检 / 跨库列检索共 39 个复杂用例（CTE、窗口函数、多 JOIN、子查询、UNION 形态、列式函数、表值函数、元数据查询、字面量/注释陷阱、注入转义），结果 38/39 通过，暴露并修复一处通用型不一致（**2026-12-17 注**：该一次性脚本已随调试脚本清理移除，勿照抄；现行回归入口是 `pnpm test`）：
 
 - **元数据语句的 row-level 规则豁免不完整**（电池 L8）：原 `isMetaStatement` 只豁免 `NO_WHERE` / `NO_LIMIT_ROWS`，`SELECT_STAR_UNBOUNDED` 与 `DISTINCT_WITHOUT_LIMIT` 漏豁免——`SELECT * FROM system.columns` 仍被报「无 LIMIT」，与本文 §2.5（元数据语句不要求 LIMIT）矛盾。已在 `sql-lint-common.mjs` 给这两条判据加 `!meta` 守卫，与 §2.5 对齐；`tests/sql-lint.test.ts` 新增 `[F2]` 锁死。
 - **超时冷启动 floor 30s → 60s**（`metabase-mcp.mjs` `TIMEOUT_MS`）：stall 事故实测一次多维聚合 30002ms 被 30s 截断；60s 给多维聚合冷启动余量，封顶仍 120s、稳态仍走 `deriveAdaptiveTimeoutMs` 自适应（p95×2）。

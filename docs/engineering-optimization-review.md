@@ -29,8 +29,8 @@
 | 内置工具数量 | `README.md:66`「24 个」；`docs/README.md:27`「27 条登记 / 25 个分发」 | `BUILTIN_RISK` **登记 30 条**、`builtinToolSpecs()` **定义 30 个**（29 个 `spec()` + 1 个 `TOOL_SEARCH_SPEC`）、`execBuiltin` 的 `switch (name)` **分发 28 个 case**；另 2 个（`task` / `search_tools`）在 `chat.ts` 主循环内处理。旧值均为历史快照 | `src/builtins.ts:77-145`、`:311-318`、`:440`、`:461-980`、`:1498-2150`；`src/chat.ts:3031,3149` |
 | `pnpm test` 的外部依赖 | `README.md:46`「零外部依赖，Mongo 不可用会自动降级内存存储」 | 降级逻辑确实存在，但**仅限冷启动从未连上**（认证错 / 运行期掉线显式报错）；定时任务批次（`schedule-retry` / `schedule-runs` / `schedule-tools`）依赖真实 Mongo，CI 用 `mongo:7` service + `MONGO_URI` 提供；另有 24 个测试文件靠显式指向 `127.0.0.1:1` 主动走内存。「零外部依赖」非无条件成立 | `src/db.ts:31-34,165-171`；`.github/workflows/ci.yml:7,25-29,56`；`apps/agent-server/vitest.config.ts:8-23`；`tests/schedule-retry.test.ts:9,12-13` |
 | 测试规模 | `docs/README.md:68`「98 文件 653 用例」；`best-practice-alignment-review.md:119`「43 文件 251 例」 | `tests/**/*.test.ts` **现行 129 个文件**；旧数字是 2026-10-15 / 2026-09-30 的验证快照 | `apps/agent-server/tests/`；`apps/agent-server/vitest.config.ts:28` |
-| 源码与脚本体量 | 初版梳理「16 个 `_` 前缀脚本」 | `src/*.ts` **78 个**、`apps/web/src/*.vue` **17 个**、`scripts/*.mjs` **42 个**（其中 `_` 前缀 **14 个**） | `apps/agent-server/src/`、`apps/web/src/`、`apps/agent-server/scripts/` |
-| 幽灵脚本引用 | `docs/README.md:54` 引 `scripts/_audit-bi-sql.mjs`；`:94` 引 `_movie-grounding-gate.mjs` | 两个脚本**均不存在**（全仓 0 命中）；`:94` 自述「已清理移除」正确，`:54` 及若干主题文档仍当作现行审计/门禁入口 | `docs/README.md:54,94`；`docs/mcp-guide.md:376`；`docs/bi-sql-best-practices.md:151,181` |
+| 源码与脚本体量 | 初版梳理「16 个 `_` 前缀脚本」 | 递归计数（2026-12-17 复核）：`apps/agent-server/src/**/*.ts` **80 个**、`apps/web/src/**/*.vue` **26 个**（阶段 2 拆分出 chat 子组件）、`apps/agent-server/scripts/*.mjs` **46 个**（其中 `_` 前缀仍为 **14 个**）；旧值 78/17/42 是当时快照 | `apps/agent-server/src/`、`apps/web/src/`、`apps/agent-server/scripts/` |
+| 幽灵脚本引用 | `docs/README.md:54` 引 `scripts/_audit-bi-sql.mjs`；`:94` 引 `_movie-grounding-gate.mjs` | 两个脚本**均不存在**（全仓 0 命中）；2026-12-17 复核：`:59`、`:94` 及 `mcp-guide` / `bi-sql-best-practices` / `text2sql-text2api-plan` / `agent-infrastructure` 均已改为「已移除、勿照抄，回归走 `pnpm test`」 | `docs/README.md:59,94`；`docs/OPEN_ITEMS.md:103` |
 | 评测层 | `ci.yml:4-5`「eval-core / adapter / gate 已不存在」；部分文档仍写「已落地」 | 源码中这些模块 **0 个**，`packages/` 仅 `shared/src/index.ts` 一个源码文件；现行在线评测是 `src/eval-online.ts`。`agent-infrastructure.md` 已明写「未恢复」，但 `docs/agent/PRODUCTION_READINESS.md:21,157` 仍有残留描述 | `.github/workflows/ci.yml:4-5`；`src/eval-online.ts`；`docs/agent-infrastructure.md:338,521`；`docs/agent/README.md:1` |
 | `any` 分布 | 初版梳理称「全仓 `any` 少见，仅 `rag/parsers.ts` 3 处」 | 全仓 `: any` 系写法 **36 行 / 41 处 / 3 个文件**；`apps/web/src/components/ChartCard.vue` 独占 **35 行 / 40 处**（`: any` 系 37、`as any[]` 2、`Map<string,any>` 1）；另 `UiLocaleSelect.vue` 1 处、`src/rag/parsers.ts` 3 处。「仅 3 处」只在检索范围为 `src/**/*.ts` 时成立 | `apps/web/src/components/ChartCard.vue:15-517`；`apps/web/src/components/UiLocaleSelect.vue:60`；`src/rag/parsers.ts:127-130` |
 | `app.ts` 路由注册 | 初版梳理「120+ 处」 | 精确 **75 处**：`get` 33 / `post` 24 / `patch` 2 / `delete` 8 / `use` 8 | `src/app.ts:1021-2361` |
@@ -75,13 +75,12 @@
 
 `docs/README.md:68`（98/653）、`best-practice-alignment-review.md:119`（43/251）、`docs/agent-stall-incident-20261014.md:437,458,492`、`docs/scheduled-task-sessions-plan.md:255`、`docs/project-review.html:295,297`、`docs/agent/CURRENT_ARCHITECTURE.md:3-5` 已自述为固定版本快照。按「现行 > 留档」处理，保留原值即可，不回写。
 
-### 3.3 仍待各主题文档自行订正（本次未改，避免越权改动权威口径）
+### 3.3 各主题文档订正状态（2026-12-17 复核）
 
-- 仍引用已删除脚本：`docs/mcp-guide.md:376`、`docs/bi-sql-best-practices.md:151,181`、`docs/agent-infrastructure.md:336,466`、`docs/agent/PRODUCTION_READINESS.md:10,89`、`docs/movie-safety-policy.md:5,64`。
-- 仍把不存在的评测模块写成现行能力：`docs/agent/PRODUCTION_READINESS.md:21,157`。
-- `docs/deep-agents-plan.md:410`「26 个 `_` 前缀脚本」为历史值（现行 14）。
-- `docs/README.md` 第五节第 1 条「内置工具清单（21 个）」是 2026-09-24 补齐根 README 时的快照描述，现行值为 30（见根 `README.md` §4）；属挂账历史描述，本次未改写。
-- 建议由各主题文档负责人在下次复核时统一订正，并在 `docs/README.md` 的「已知文档缺口」挂账。
+- ✅ 已订正幽灵脚本引用：`docs/mcp-guide.md:376`、`docs/bi-sql-best-practices.md:154-156,185`、`docs/agent-infrastructure.md:338`、`docs/agent/PRODUCTION_READINESS.md:10,90`、`docs/movie-safety-policy.md:5`，均改为「已移除、勿照抄，回归走 `pnpm test`」（见 `OPEN_ITEMS.md:103`）。
+- ✅ 已订正历史值：`docs/deep-agents-plan.md:412`「26 个 `_` 前缀脚本」标明历史值（现行 14）；`docs/README.md:255` 内置工具清单直接写现行 30。
+- ⚠️ 按历史快照保留、不回写：`docs/agent/PRODUCTION_READINESS.md:21,157` 的评测模块描述（该文件文首声明历史快照；现行口径见 `src/eval-online.ts` 与 `docs/agent-infrastructure.md`）。
+- 固定版本快照（测试规模等）按「现行 > 留档」保留原值，见本节开头。
 
 ---
 
@@ -117,7 +116,7 @@
 |---|---|---|---|
 | P2-1 | 零 lint / format 体系 | 全仓无 ESLint / Prettier / Biome / `.editorconfig`；四个 `package.json` 无相关脚本；CI 无静态检查；目前仅 `strict: true` 兜底 | 上 Biome 或 ESLint+Prettier，**只对增量代码生效**，避免全量格式化洪水 |
 | P2-2 | CI 门禁偏弱 | `ci.yml:49-51,60-62` 中 web 类型检查与 `pnpm audit --prod` 都 `continue-on-error`；无 build 校验、无覆盖率配置 / 门槛、无前端测试 | 加 build 校验；补 `@vitest/coverage-*` 与门槛；按 P1-2 恢复 web 阻断 |
-| P2-3 | 前端零测试、零 e2e | `apps/web` 下 `*.test.*` / `*.spec.*` 均 0；三个 `package.json` 无 Playwright / Cypress；e2e 只有需真实凭证的手工脚本 | 先给 `api.ts` / `chat-richtext.ts` / `localize.ts` / `pinyin.ts` 等纯函数补单测 |
+| P2-3 | 前端零测试、零 e2e（2026-12-16 部分修复） | 当时 `apps/web` 下 `*.test.*` / `*.spec.*` 均 0；现已有 13 个 vitest 文件 / 94 项（含状态映射契约），但 Playwright/Cypress 端到端仍缺 | 后续按需要补真实浏览器 e2e；纯函数测试继续按纯函数补 |
 | P2-4 | 文档治理 | 见 §3；另缺 `CONTRIBUTING` / `CHANGELOG` / 独立接口参考（75 处路由注册无 API 文档） | 一次「文档对齐」专项；`docs/README.md` 第五节挂账；补开发规范与 OpenAPI |
 | P2-5 | 仓库卫生 | 14 个 `_` 前缀探针脚本无 npm script 入口、`scripts/*.d.mts` 生成物、`docs/audit/*.png` 约 3 MB、`assets/fonts/NotoSansSC-Regular.otf` 7.95 MB、`docs/project-review.html` 200 KB 自认过时仍被引用 | 临时脚本迁 `scripts/_archive/` 或移除；大文件走 LFS / 外链；`.gitignore` 已覆盖密钥与产物，保持不变 |
 | P2-6 | i18n 无资源文件 | 4 语言靠内联 `tx(zh,en,pt,hi)` 硬编码散在多个文件（含 354 KB 的 `ChatPage.vue`），`localize.ts:22,38,58` 葡语有残缺拼写 | 抽语言包；新增语言不再改所有组件 |

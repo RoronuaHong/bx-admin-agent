@@ -245,6 +245,7 @@
   <p>一个<strong>自研 Deep Agent harness</strong>：Hono + TypeScript 服务端（模型编排 / 工具循环 / MCP / 产物交付），Vue3 前端（流式对话 UI），MongoDB 持久化。</p>
   <p>本文按「<strong>流程 → 具体实现 → 知识点</strong>」三段式组织：每个流程都给出落地的文件、函数、关键常量，方便对照源码复盘。</p>
   <p class="kv">生成日期：2026-09-23（**历史快照，末次刷新 2026-10-10**；2026-10-18 全链路审计及 P0 修复见 <code>docs/agent/DEEP_AGENT_FULLCHAIN_AUDIT_2026-10-18.md</code> §8） · 面向：项目梳理与技术复盘 · 代码基准：master（含方向 2：交互式轮次预算 28 / orders 示例数据源 / 模型级关思考开关；含 2026-09-29：定时任务每期独立会话 runMode/runs、models.ts 端点参数学习型自愈；含 2026-09-30：数据预警 on_alert / 先测后跑 / 预警摘图与短轮次；含 2026-10-02：分页计数 <code>count_list_by_time</code> / <code>run_tool_code</code> / 翻页闸门，见 §7；含 2026-10-08：MCP 生产命令白名单与来源指纹，见 §9；含 2026-10-09：C 章全链路待办，F1–F7 已修；含 2026-10-10：对话约 5 秒同步，定时提问气泡按本期补上）</p>
+  <div class="note">历史快照提示：事实性内容已刷新至 2026-10-10；各章叙述性段落（知识点 / 业界对照 / 偏离汇总）沿用底稿，其中与正文细节无关的历史观点表述未逐段复核。当前结论以 <code>docs/README.md</code> 与各专题文档为准。</div>
   <div class="toolbar">
     <input class="filter" id="fullSearch" style="flex:1 1 220px" placeholder="全文搜索（命中项高亮，回车跳下一个）…" />
     <button id="btnTheme" title="切换深色 / 浅色">◐ 主题</button>

@@ -218,7 +218,7 @@ AND movieType IN (电影, 电视剧, 真人秀, 短剧, 动漫, 肥皂剧)   -- 
   3. `bi-query-settings.mjs` 资源护栏：`appendClickHouseSettings` 给每条查询加 `max_execution_time / max_bytes_before_external_group_by / _sort / max_result_rows` 等边界，且 `classifyUpstreamError` 把 **Code 241/307/394 翻译成可操作提示**——**即 Code 241 的内存护栏已经落地**；
   4. 错误文案可操作性（2026-10-14 事故复盘要求）。
 
-→ 结论：**初版方案 A2（分组/表名校验）、C（内存护栏）对当前路径基本已落地**；真正在当前路径**仍无预检**的只有 **Code 62 类（未加引号的中文字符串字面量）**。若问数子系统将来重做，务必让其生成的 SQL **复用** `metabase-mcp.mjs` 的 `assertSql + lintSql`（不要再造一条无 lint 的独立通道——这正是九月错误的根因）。
+→ 结论（2026-12-17 复核）：**初版方案 A2（分组/表名校验）、C（内存护栏）对当前路径基本已落地**；曾唯一缺预检的 **Code 62 类（未加引号的中文字符串字面量）已由 A2a 补上并提交**（见 §6.5）。若问数子系统将来重做，务必让其生成的 SQL **复用** `metabase-mcp.mjs` 的 `assertSql + lintSql`（不要再造一条无 lint 的独立通道——这正是九月错误的根因）。
 
 ### 6.2 每一步修改对当前功能的影响矩阵（对齐最佳实践）
 
@@ -227,7 +227,7 @@ AND movieType IN (电影, 电视剧, 真人秀, 短剧, 动漫, 肥皂剧)   -- 
 | 步骤 | 内容 | 当前是否已做 | 对当前功能的影响 | 最佳实践对齐 |
 |---|---|---|---|---|
 | A1 语法预检（先 `SELECT…FORMAT Null`） | 执行前多一次解析往返 | 否；但 lintSql 是静态、运行期错误已 classified | 🟡 若加到当前路径：每条 BI 查询多一次往返 → 延迟+负载翻倍；与现有运行期错误分类冗余。**当前路径不推荐** | LLM02/ASI10（安全输出），但被静态 lint 更优地满足 |
-| A2a 未加引号字符串检测（Code 62） | 检测 `IN (中文)` / `= 中文` 裸标识符 | **否（当前唯一缺口）** | 🟢 加进 `lintSql`（fail-open）：与现有 20 条规则同形态，**零误杀面**（只给提示不阻断）；若误加进 `assertSql` 硬门则 🔴 有拒真风险 | LLM02/ASI10、结构判定（零业务词）、red-line 安全 |
+| A2a 未加引号字符串检测（Code 62） | 检测 `IN (中文)` / `= 中文` 裸标识符 | ✅ 已落地并提交（2026-12-17 核实：判据在 `sql-lint-common.mjs`、`[S]` 用例在 `tests/sql-lint.test.ts` 的 HEAD 中） | 🟢 加进 `lintSql`（fail-open）：与现有 20 条规则同形态，**零误杀面**（只给提示不阻断）；若误加进 `assertSql` 硬门则 🔴 有拒真风险 | LLM02/ASI10、结构判定（零业务词）、red-line 安全 |
 | A2b 列存在性校验（Code 47 `watchDate`/`src`） | 查 `system.columns` 确认列真存在 | 部分（`GROUP_BY_SELECT_MISMATCH` 只查"未分组"，不查"列不存在"） | 🟡 fail-open 需运行时查 schema（一次往返）；若硬门会 🔴 误杀。建议：只做 advisory 并复用现有 `get_database_schema` 工具，schema 信息**不入代码写死** | LLM02/ASI10；须 schema 驱动，不可写死业务列名（red-line） |
 | A2c 表/库限定校验（Code 60 `gather_stat`→`gather.gather_stat`） | 校验 `schema.table` 在已知表清单 | 部分（`JOIN_DANGLING_REF` 查未声明别名，不查库限定错） | 🟡 同 A2b，须 schema 驱动；硬门 🔴 | 结构判定为主 |
 | A3 模型提示强化（引号/字段/限定） | 系统提示引导 | 无关（当前无 NL→SQL） | 🟢 仅当问数重做时相关；当前路径不影响 | Prompt 工程最佳实践 |
@@ -246,13 +246,13 @@ AND movieType IN (电影, 电视剧, 真人秀, 短剧, 动漫, 肥皂剧)   -- 
 
 ### 6.4 推荐落地序（最高性价比、最低爆炸半径）
 
-1. **A2a（未加引号字符串检测）加进 `lintSql`，fail-open** —— 命中当前路径唯一缺口（Code 62），且零误杀面（与现有 20 条规则同形态）。**这是唯一强烈建议立刻做的。✅ 已落地（见 §6.5，待提交）**。
+1. **A2a（未加引号字符串检测）加进 `lintSql`，fail-open** —— 命中当时当前路径唯一缺口（Code 62），且零误杀面（与现有 20 条规则同形态）。**✅ 已落地并提交（见 §6.5；2026-12-17 核实判据与测试均在 HEAD 中）**。
 2. （可选）**A2b/A2c 做 advisory + schema 驱动**：复用 `get_database_schema`，不写死，补 Code 47/60 的"列/表真存在"提示。
 3. **B（硬门）暂缓**：爆炸半径大，仅在确认有"明显破损且误杀率极低"的类（如不平衡引号）时，窄化后并入，并保持一致性测试。
 4. **C 已落地，跳过**；**D/E/F** 按优先级酌情。
 5. 若问数 NL→SQL 重做：**复用** `metabase-mcp.mjs` 的 `assertSql + lintSql`，不要再造无 lint 的独立执行通道。
 
-### 6.5 本轮已落地（A2a，未提交，等用户确认）
+### 6.5 本轮已落地（A2a，已提交；2026-12-17 复核）
 
 **改动**：在 `scripts/sql-lint-common.mjs` 的静态体检 `lintSql` 中新增 fail-open 判据 `UNQUOTED_STRING_LITERAL`，并在 `tests/sql-lint.test.ts` 补 `[S]` 正反例 + `[K+]` 覆盖登记。
 

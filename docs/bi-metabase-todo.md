@@ -131,11 +131,11 @@
 ### B5 续查结论：通过项 + ⏸ 受边界约束项（本轮不动）
 
 - ✅ **配置红线 / Provenance 核查通过**：`apps/agent-server/.env` 与 `.env.example` 都未写入 `BI_EVAL_HOLDOUT_FILE` / `BI_EVAL_DISABLE_CALIBER` / `BI_CALIBER_INLINE_SQL`（三者只许命令行设）；`MCP_REQUIRE_PROVENANCE` 未开启，脚本哈希漂移在非严格模式下告警一次后自动接受，`.data/mcp-provenance.json` 基线存在，无需重新登记。
-- ✅ **BI 凭据核查（决定能否冒烟）**：`.env` 与当前 shell 环境变量都**没有** `BI_API_KEY` / `BI_READONLY_API_KEY` / `METABASE_*`，所以 2.3 / 2.5 的真实只读 SQL 冒烟在本环境**无法执行**，与「已知副作用」的「运行期未端到端验证」一致。需运维注入凭据或在评测环境手测；本轮不猜凭据、不动运行中的服务。
-- ✅ **取值字典接入 `get_caliber_context`（2026-11-13）**：纯函数 `caliberValueAliases` 按「检索到的表所带列 + query 精确命中的已批准口径」双路径把 `valueAliases` 带回；`get_metric_definitions` 仍独立可用。即使 SKILL.md 暂未引用 `search_values`，模型在 `get_caliber_context` 里也能直接拿到业务词→字面值的映射。
-- ⏸ **工具发现性（需另开需求）**：`skills/business-data-query/SKILL.md` 未引用 `search_values`；`get_metric_definitions` 已随 10/10 approved 宣告，SKILL.md 引用仍属另开需求。`bi-tool-ergonomics.test.ts` 的 [T] 用例记录过「工具已注册但技能不指路 → 0 调用」的事故形态；但本文 §0 明确**技能 / Agent 侧不动**，故只标注，不擅自改 `SKILL.md` 或 `.env` 的 `toolNotes`。
+- ✅ **BI 凭据核查（决定能否冒烟）**：当时 `.env` 与 shell 环境都没有 `BI_API_KEY` / `BI_READONLY_API_KEY` / `METABASE_*`，故 2.3 / 2.5 的真实只读 SQL 冒烟当时无法执行。**2026-12-17 更正**：`apps/agent-server/.env` 已填 `BI_API_KEY` / `BI_BASE_URL`（值不记录），`BI_READONLY_API_KEY` 仍为空；本环境向已配置 BI 地址请求超时，真实冒烟仍待可达网络验证（见 `OPEN_ITEMS.md:11`）。需运维注入只读凭据或在评测环境手测；不猜凭据、不动运行中的服务。
+- ✅ **取值字典接入 `get_caliber_context`（2026-11-13）**：纯函数 `caliberValueAliases` 按「检索到的表所带列 + query 精确命中的已批准口径」双路径把 `valueAliases` 带回；`get_metric_definitions` 仍独立可用。SKILL.md 步骤 2 亦已引用 `search_values`（2026-12-09 闭环，见 `OPEN_ITEMS.md:9`），业务词→字面值映射有技能指路与 `get_caliber_context` 两条入口。
+- ⏸ **工具发现性（部分闭环）**：`search_values` 的技能指路已补（`skills/business-data-query/SKILL.md:17`）；`get_metric_definitions` 已随 10/10 approved 宣告，但该工具的 `.env` `toolNotes` 注记仍待补（见下方独立挂账）。`bi-tool-ergonomics.test.ts` 的 [T] 用例记录过「工具已注册但技能不指路 → 0 调用」的事故形态；本文 §0 明确**技能 / Agent 侧不动**，故只标注，不擅自改 `SKILL.md` 或 `.env` 的 `toolNotes`。
 - ⏸ **只读闸门口径冲突（需单独评审）**：显式用 `search_values` 查 `ipCountryCode` 等列的取值时，生成的 `SELECT DISTINCT … ILIKE` 会被 `bi-query-guard.mjs` 的国家维度内置硬拒规则拦下（该规则本意是拦「按 IP 国分组统计」，不是拦「查这列有哪些值」），工具随后静默跳过该列。`checkCaliber` 属安全闸门，§11.11 已把关键词误判列为需单独评审项，本轮不改。（2026-11-12 实测：`apkChannel` 生成的 SQL 过闸门、`ipCountryCode` 的被拒，断言成立。）
-- ⏸ **`get_metric_definitions` 的 `toolNotes` 注记待补**：工具已随 10/10 approved 宣告；`.env` 的 `toolNotes` 仍未写该工具条目，属 Agent 侧展示优化，不影响宣告本身。
+- ✅ **`get_metric_definitions` 的 `toolNotes` 注记已补（2026-12-17）**：工具已随 10/10 approved 宣告；`.env` 的 `toolNotes` 已新增该工具条目（口径唯一真相 / 与卡片冲突时以此为准 / 仅在有 approved 条目时出现），属 Agent 侧展示优化，不影响宣告本身。（`.env.example` 的 BI 示例为精简配置，不含 toolNotes，无需同步。）
 
 ### 外部签字交接包（技术侧已备，待人工签批；⏸ 不代签，2026-11-13 整理）
 

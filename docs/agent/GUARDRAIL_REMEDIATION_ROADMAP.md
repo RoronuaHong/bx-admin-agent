@@ -20,7 +20,7 @@
 | 未执行→黄色警告（`tool_result` 补 `executed` + 前端 `refused` 状态 + 配色） | 前端 `vue-tsc` 通过 + 浏览器复验通过 |
 | 技术债：`StepStatus` 三处定义收敛为单一来源 + `bubble.css` 重启坑固化 | `vue-tsc` 通过 |
 
-**待整改**（见第三、四节，P0/P1 多为"会出事/会静默给错数"）：护栏的**资源安全**（P0-1/2/3/5）、**判据正确性**（P0-4、P1-1/2/11/10）、**测试覆盖**（前端零测试、executed 13 分支零测试）、**专名护栏边角误伤**（P1-3/4、纯小写单词漏拦）。
+**待整改**（见第三、四节，P0/P1 多为"会出事/会静默给错数"）：护栏的**资源安全**（P0-1/2/3/5）、**判据正确性**（P1-11）、**专名护栏边角误伤**（P1-3/4、纯小写单词漏拦）。已闭环不再列入：P0-4、P1-1/2（见第四节"已修"）、P1-6、P1-10（2026-12-16 未执行语义闭环，见 `OPEN_ITEMS.md:17`）。测试覆盖已补（前端 `tool-status-mapping.test.ts`、后端 `tool-result-executed.test.ts`，2026-12-16）。
 
 ---
 
@@ -83,8 +83,8 @@
 | **P0-3** | `result_overflow_mode='break'` 静默截断 | 高基数查询**系统性偏小且零提示**（静默给错数） |
 | **P0-4** | `hasDateWindow` 已支持 DateTime / 函数包裹 | 原问题：DateTime 写法误报 HEAVY（已修，见批次 2） |
 | **P0-5** | `HEAVY_EXACT_AGG_NOWINDOW` 已覆盖 `uniqExactIf/Array/State/OrNull` 家族 | 原问题：护栏对线上事故形态失效（已修，见批次 1） |
-| **严重-1** | 前端**零测试** | 状态映射改动无回归保护 |
-| **严重-2** | `tool_result.executed` 13 个 yield 分支**零测试** | 核心语义（未执行 vs 真失败）无自动化保护 |
+| **严重-1** | ✅ 前端已有 `tool-status-mapping.test.ts`（2026-12-16） | 锁住 `refused/error/向后兼容` 与子代理状态点映射 |
+| **严重-2** | ✅ `tool_result.executed` 13+ yield 分支已有契约测试（2026-12-16） | `tests/tool-result-executed.test.ts` 锁住每处显式声明、拒绝类 false、执行类 true |
 | **严重-3** | COMPARISON 文档 DAU 数字**自相矛盾**（3 处过时） | 削弱结论可信度 |
 | **严重-4** | GUARDRAIL 文档 §6.6 与 §五/§6.7 **矛盾** | 读者被引向已修复/改名做法 |
 
@@ -96,17 +96,17 @@
 | P1-3 | 形态过滤把真外部专名也删了（判据选错实证，P0-3 节已述） |
 | P1-4 | `GENERIC_LATIN_TOKENS` 覆盖不足（SQL 关键字/技能名成分未豁免） |
 | P1-5 | 自有业务护栏硬编码 `mcp__bi__` server id |
-| P1-6 | `usedOwnBusiness` 只看点名不看执行 |
+| P1-6 | ✅ 已闭环（2026-12-16）：废弃 `usedOwnBusiness`，公开检索只看 `ownBusinessExecuted`（见 `OPEN_ITEMS.md:17`） |
 | P1-7 | 专名闸被拦不计入 `ownBusinessRefused`（拿不到重试兜底） |
 | P1-8 | `repeatBudgetStop` 只在并发分支（串行无上限保护） |
 | P1-9 | 工具循环内部无 try/catch（异常逃逸 `runLoop`） |
-| P1-10 | `app.ts` 重建 steps 丢 `executed`、无结果记成功 |
+| P1-10 | ✅ 已闭环（2026-12-16）：`app.ts` 新增 `rebuildStepsFromEvents`，保留 `refused`、无结果记 `interrupted`（见 `OPEN_ITEMS.md:17`） |
 | P1-11 | `execute_query(question_id)` 绕过 lint/SETTINGS/只读校验（后门） |
-| 前端高-1 | `.mcp-dot.error` 不存在（子代理失败灰点） |
-| 前端高-2 | `cancelled` 映射成绿点（自相矛盾） |
-| 前端高-3 | `Bubble` 第二份未收敛（我的收敛只完成一半） |
-| 前端高-4 | `--warn` 主题变量不存在（4 处硬编码，深色对比度不足） |
-| 前端高-5 | `.step.warn .step-status` 缺失（"未执行"药丸灰色） |
+| 前端高-1 | ✅ 子代理错误态统一为 `.mcp-dot.err`（2026-12-16） |
+| 前端高-2 | ✅ `cancelled` 改映射 `.mcp-dot.muted` 灰点（不再绿点，2026-12-16） |
+| 前端高-3 | ✅ `Bubble` 契约已收敛（本轮复核） |
+| 前端高-4 | ✅ 双主题 `--warn` 已存在（本轮复核） |
+| 前端高-5 | ✅ `.step.warn .step-status` 已存在（本轮复核） |
 
 ### P2 / 中低
 - 后端：`P2-1` 求源类护栏无日志/审计；`P2-2` `alreadyHasSettings` 静默跳过资源护栏
@@ -139,9 +139,9 @@
 - [ ] **P1-9**：主循环工具调用 try/catch 防异常逃逸 `runLoop`（待补回归锚点确认）。
 
 ### 批次 4：测试与前端收尾
-- [ ] **严重-1**：`apps/web` 装 vitest + 至少 3 条状态映射用例（executed===false&&ok===false→refused 等）
-- [ ] **严重-2**：新建 `tool-result-executed.test.ts`，逐 yield 断言 `executed`
-- [ ] 前端高-1~5：error 类名 / cancelled 绿点 / Bubble 收敛 / `--warn` 变量 / `.step.warn .step-status`
+- [x] **严重-1**：`apps/web` 已有 vitest + `tool-status-mapping.test.ts`（2026-12-16）
+- [x] **严重-2**：已建 `tool-result-executed.test.ts`，逐 yield 断言 `executed`
+- [x] 前端高-1~5：error 类名 / cancelled 灰点 / Bubble 契约收敛 / `--warn` 变量 / `.step.warn .step-status`
 
 ### 批次 5：文档校准
 - [ ] 严重-3/4 + 中低文档项：统一实测值、消矛盾、三份文档交叉引用、方案 C 标注状态

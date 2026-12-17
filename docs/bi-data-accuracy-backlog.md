@@ -11,7 +11,7 @@
 1. **口径层（主因）**：会员存量反推、首充当新增、设备级虚高、国家口径混用、预聚合中间表、未跑完的当天——都会直接给出错数或反向结论。
 2. **SQL 生成层**：过滤值写错（valueMatch 31.3%）、元数据缺描述、JOIN/列名幻觉、分组不完整静默给错值。
 3. **工具/结果层**：静默截断让计数/金额系统性偏小、上游故障被译成「库里没有」、闸门误伤/误放行、未执行却当成查过。
-4. **治理/验证层**：口径 owner 是占位、A/B 冻结、无端到端冒烟、skill 未触发；当前 `business-data-query` 还被全局关掉，能力实际不可用。
+4. **治理/验证层**：口径 owner 是占位、A/B 冻结、无端到端冒烟、skill 未触发（`business-data-query` 已于 2026-12-16 恢复，见 §1 P0-1）。
 
 ## 1. 待优化清单
 
@@ -19,11 +19,11 @@
 
 ### P0
 
-- **P0-1 恢复技能可用**（🔴）
-  - 问题：管理页显示「已全局关闭」，`business-data-query` 在运行时 `.data/skills-state.json` 的 `disabled` 列表里，索引/`read_skill`/勾选三处都拿不到它。
-  - 要做什么：确认是有意关闭还是误关；在 `/skills` 打开，或从 `disabled` 移除 `business-data-query`。
-  - 验收：目录接口 `enabled=true`；系统提示索引含该技能一行；`read_skill business-data-query` 能返回正文。
-  - 证据：`apps/agent-server/src/skills.ts` `listSkillCatalog`/`readSkill`；`docs/skill-management-plan.md:37,44`。
+- **P0-1 恢复技能可用**（✅ 已闭环，2026-12-16）
+  - 问题：管理页曾显示「已全局关闭」，`business-data-query` 在运行时 `.data/skills-state.json` 的 `disabled` 列表里，索引/`read_skill`/勾选三处都拿不到它。
+  - 已完成：从 `disabled` 移除 `business-data-query`（现为 `disabled: []`）；`read_skill` 对禁用技能改为准确文案。
+  - 验收：目录接口 `enabled=true`；系统提示索引含该技能一行；`read_skill business-data-query` 能返回正文；`OPEN_ITEMS` 同步闭环。
+  - 证据：`apps/agent-server/.data/skills-state.json`（gitignored）；`apps/agent-server/src/skills.ts` `listSkillCatalog`/`readSkill`；`docs/skill-management-plan.md:37,44`。
 
 - **P0-2 业务口径正式签字**（🔴）
   - 问题：10/10 口径状态 `approved`，但 owner 全是 `verify-demo` 占位；18 条 FK 签字全空。收入 `amount` vs `changeAmount`、已支付订单 `=6` vs `IN (3,6)` 仍待业务确认。技术上已生效，治理上没有正式背书。
@@ -65,17 +65,17 @@
   - 验收：高频列有描述；留一法召回不下降；模型不再靠猜取值。
   - 证据：`docs/bi-metabase-optimization-plan.md:769`。
 
-- **P1-3 JOIN / 列存在性预检**（🟡）
+- **P1-3 JOIN / 列存在性预检**（✅ 已闭环）
   - 问题：JOIN 引用未声明表/别名、凭一张表字段猜别的表也有同名列、`SELECT` 裸列未进 `GROUP BY`（静默给错值）；历史 Code 47/60 类错误来自已移除的旧 NL→SQL 子系统，当前 `lintSql` 是 fail-open 提示。
-  - 要做什么：把 `JOIN_DANGLING_REF`、`GROUP_BY_SELECT_MISMATCH` 等形态加入回归用例；跨表 JOIN 前强制 `search_columns` / `get_table_relationships` 取证。
-  - 验收：旧错误形态有测试固化；技能步骤 3 的取证要求在实际轨迹里可观测。
-  - 证据：`docs/audit/dialog-reply-audit-20261019.md:214-221`；`SKILL.md:18,47-48`。
+  - 已完成（2026-12-16）：本轮新增 `sql-lint.test.ts` G4（多 JOIN 悬空引用、限定列漏分组、合法 self-join/表名即别名不误报）与 G5（适配器两处 `lintSummary(lintSql(...))` 回灌、技能正文含 `search_columns` / `get_table_relationships`），同批 3 文件 44 项相关回归全绿。
+  - 验收：旧错误形态有测试固化；技能步骤 3 的取证要求与 lint 回灌在代码/技能里可观测。
+  - 证据：`docs/audit/dialog-reply-audit-20261019.md:214-221`；`SKILL.md:18,47-48`；`tests/sql-lint.test.ts`。
 
-- **P1-4 静默截断 / 失败误译回归**（✅ 需回归）
+- **P1-4 静默截断 / 失败误译回归**（✅ 已闭环）
   - 问题：`result_overflow_mode='break'` 曾让 >1e6 行结果静默截断、金额/计数偏小；Code 115 `UNKNOWN_SETTING` 曾把全部查询打 400 且误导去改 SQL。
-  - 要做什么：确认默认 `throw` 生效；确认 5xx/超时/连接失败文案不出现「库里没有 / 无数据」。
-  - 验收：超限 fail-loud；上游故障文案测试通过；换 CK 版本时设置跳过逻辑生效。
-  - 证据：`docs/agent/REVIEW_FINDINGS_2026-10-17.md:13-14`；`SKILL.md:102`。
+  - 已完成（2026-12-16，本轮核验工作区已有改动、非本轮新写）：overflow mode 只接受 `throw` / `break`，空值/乱码/大小写异常一律回落 fail-loud 的 `throw`；`bi-query-settings.test.ts` S9/S10 与 `bi-guardrail-findings.test.ts` 归因断言已核验，锁住“超限报错、故障不说成缺数、Code 115 不必改业务 SQL”。
+  - 验收：本轮复跑 3 文件 44 项相关回归全绿（bi-query-settings / bi-guardrail-findings / sql-lint）；不依赖真实 BI。
+  - 证据：`docs/agent/REVIEW_FINDINGS_2026-10-17.md:13-14`；`SKILL.md:102`；`tests/bi-query-settings.test.ts`。
 
 - **P1-5 闸门误伤评审**（🔴）
   - 问题：列别名 `as call`、函数 `truncate` 被关键词黑名单误判；`ipCountryCode` 取值查询被国家维度硬拒；`checkCaliber()` 写死列名，与「schema 驱动」原则冲突。
@@ -91,11 +91,11 @@
 
 ### P2
 
-- **P2-1 skill 触发端到端**（🔴）
-  - 问题：验证基线里出现过 ⚠️ 未触发 `read_skill`、退化为检索+联网；skill 触发尚未闭环。
-  - 要做什么：补 BI 取数任务的端到端用例，检查索引注入后模型是否调用 `read_skill business-data-query`。
-  - 验收：`verification-plan` §H 标记闭环。
-  - 证据：`docs/verification-plan-20261019.md:5,78-80,173`。
+- **P2-1 skill 触发端到端**（🟡 用例已补，真实模型复跑待做）
+  - 问题：验证基线里出现过 ⚠️ 未触发 `read_skill`、退化为检索+联网。
+  - 已完成（2026-12-16）：`tests/bi-skill-gate-e2e.test.ts` 断言首轮系统提示含 `business-data-query` 索引行、`read_skill` 工具可见、技能正文未被提前注入，并跑通 `read_skill` → 技能闸重试 → 取数收敛的端到端链路。
+  - 仍缺：真实模型随机触发复跑（mock 模型只能证明链路，不能证明模型一定主动调用）。
+  - 证据：`docs/verification-plan-20261019.md:5,78-80,173`；`tests/bi-skill-gate-e2e.test.ts`。
 
 - **P2-2 BI 凭据冒烟**（🔴）
   - 问题：环境无 BI 凭据，2.3/2.5 真实只读 SQL 冒烟无法执行；运行期未端到端验证。
@@ -162,11 +162,12 @@
 
 状态图例同 §1。
 
-- **S-1 护栏章节事实错误**（✅ 文本已修；端到端用例待补）
-  - 问题：`SKILL.md` 护栏章节把两道闸混为一谈——专名提示确实 advisory/fail-open，但 BI 技能闸 `ownBusinessToolRefusal` 是硬拒；且检查的是「本轮开始前已读过的技能」，**同一轮刚 `read_skill` 完仍会被拦，需下一轮重试**。文档说「读完自动放行、不再阻断」会让模型按文档操作仍取不到数。
-  - 已完成（2026-12-09）：拆成「专名提示（advisory）」与「BI 技能闸（硬拒）」两段；写明同一轮 `read_skill` 后本轮仍拦、下一轮直接重试，且不得表述成连接失败/没有数据。
-  - 验收：文本与代码一致；端到端用例待补。
-  - 证据：`SKILL.md`「被专名护栏挡住时的恢复步骤」vs `src/chat.ts:1288-1299,2366-2368,3023,3120,3790`。
+- **S-1 护栏章节事实错误**（✅ 已闭环）
+  - 问题：`SKILL.md` 护栏章节把两道闸混为一谈——专名提示确实 advisory/fail-open，但 BI 技能闸 `ownBusinessToolRefusal` 是硬拒；且检查的是「本批工具调用开始前已可见的技能」，**同一批刚 `read_skill` 完仍会被拦，下一次助手工具轮重试**。文档说「读完自动放行、不再阻断」会让模型按文档操作仍取不到数。
+  - 已完成（2026-12-09）：拆成「专名提示（advisory）」与「BI 技能闸（硬拒）」两段；写明同批 `read_skill` 后本批仍拦、下一次工具轮直接重试，且不得表述成连接失败/没有数据。
+  - 已完成（2026-12-16）：循环在同批拦截后主动回灌重试引导；补 `tests/bi-skill-gate-e2e.test.ts`，断言首次 BI 未执行、下一次工具轮重试成功、`callMcpTool` 只调用一次。
+  - 验收：文本、运行时与端到端用例一致。
+  - 证据：`SKILL.md`「被专名护栏挡住时的恢复步骤」、`tests/bi-skill-gate-e2e.test.ts` vs `src/chat.ts`。
 
 - **S-2 lint 能力过度承诺**（✅ 已修）
   - 问题：`SKILL.md` 曾写「工具会在执行前把上面这些体检出来」，但 8 条里第 8 条（未跑完的一天）没有任何 lint 规则。
@@ -201,15 +202,15 @@
 
 ## 5. 影响面分类与已实施的低风险优化（2026-12-09）
 
-判断口径：**「影响现有 Deep Agent」= 改引擎代码 / 运行时闸门 / 工具注册 / system prompt / 词典生效状态 / 运行配置**。只改文档或技能正文不动这些，即归为低风险；其中当前环境技能被全局关闭时，对现有对话是零影响。
+判断口径：**「影响现有 Deep Agent」= 改引擎代码 / 运行时闸门 / 工具注册 / system prompt / 词典生效状态 / 运行配置**。只改文档或技能正文不动这些，即归为低风险。**2026-12-09 梳理时技能全局关闭、对现有对话零影响；2026-12-16 已恢复启用，后续技能正文改动会直接影响现有对话。**
 
 ### 5.1 分类
 
 | 类别 | 包含项 | 对 Deep Agent 的影响 | 本轮处理 |
 |---|---|---|---|
 | **A 零运行时影响** | `docs/bi-sql-best-practices.md` §2.9 补「未跑完的一天」；`docs/README.md` 索引；待办文档状态更新 | 纯文档，引擎不读这些文件 | ✅ 已实施 |
-| **B 只改技能文本** | P1-1 技能指路（`search_values`）；S-1～S-5；P2-4 交付纪律（原有） | 不动引擎/闸门/工具；当前技能全局关闭→现有对话零影响；重新开启后按修正后的语义执行 | ✅ 已实施（S-1 端到端用例待补） |
-| **C 会影响运行时** | P0-1 打开技能；P0-2 口径签字改词典（闸门读词典）；P0-3/4/5 真实查询复算（需 BI 凭据）；P1-5 闸门误伤修复；P1-6 卡片直查后门；P2-1 skill 触发（改提示/注入）；P2-2 凭据冒烟；P2-3 A/B 重跑（改配置+跑模型） | 改能力可用性、闸门行为、词典/配置或产生真实查询 | ⏸ 本轮不动，待业务签字 / 凭据 / 专项评审 |
+| **B 只改技能文本** | P1-1 技能指路（`search_values`）；S-1～S-5；P2-4 交付纪律（原有） | 不动引擎/闸门/工具；技能已恢复启用；S-1 的门禁时序已补端到端用例与主动重试 | ✅ 已实施并闭环（2026-12-16） |
+| **C 会影响运行时** | P0-1 打开技能；P0-2 口径签字改词典；P0-3/4/5 真实复算；P1-5 闸门误伤；P1-6 卡片直查后门；P2-1 skill 真机复跑；P2-2 凭据冒烟；P2-3 A/B 重跑 | 改能力可用性、闸门行为、词典/配置或产生真实查询 | 🟡 P0-1 与 P2-1 用例骨架已闭环；其余待业务签字 / 凭据 / 专项评审 |
 
 ### 5.2 已实施改动清单
 
@@ -218,7 +219,7 @@
   - 步骤 2：修复加粗嵌套（S-5），补 `search_values` 指路（P1-1）。
   - 「SQL 怎么写」末段：改为「结构类第 1–7 条工具体检；第 8 条业务时点自己识别」（S-2）；引用段改为「补充文档侧重结构判据，业务时点以本技能为准」（S-3）。
   - 「多语言」与「注意」：明确可并列交付例外，消除与步骤 1 的冲突（S-4）。
-  - 「被专名护栏挡住时」：拆开 advisory 专名提示与硬拒 BI 技能闸，写明同一轮 `read_skill` 后下一轮重试（S-1）。
+  - 「被专名护栏挡住时」：拆开 advisory 专名提示与硬拒 BI 技能闸，写明同批 `read_skill` 后下一次助手工具轮重试（同一次请求内，无需用户重新发问）；运行时已主动回灌重试引导并有 E2E 用例（S-1）。
 - `docs/bi-sql-best-practices.md`：新增 §2.9「不由静态体检覆盖的业务时点规则（无 lint 码）」，补上「未跑完的一天」，不新增 lint 码（S-3）。
 - 本待办文档：S-1～S-5 标记已修，P1-1 标记「技能指路已补、A/B 未跑」。
 
