@@ -8,6 +8,8 @@
 // （照常执行 + 提示）。一旦有人把体检改成拦，会误杀合法的探索语句
 //（例如"查这张表的时间范围"本来就不该有 WHERE）。
 import { test, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { lintSql, lintSummary } from "../scripts/sql-lint-common.mjs";
 
 const codes = (sql: string) => lintSql(sql).map((f) => f.code);
@@ -105,6 +107,23 @@ test("[G3] Join 引用完整性（幻觉防护）：ON 引用未声明表/别名
   expect(codes("SELECT a.x FROM t1 AS a JOIN t2 AS b ON a.x = ghost.y")).toContain("NO_WHERE");
 });
 
+test("[G4] JOIN / 分组错值旧形态固化：多 JOIN 悬空引用、限定列漏分组都能命中，合法写法不误报", () => {
+  // 第二个 ON 才写错别名也要抓到（历史事故形态：前面 JOIN 正常，后面复制粘贴漏改）
+  expect(
+    codes("SELECT a.x FROM t1 AS a JOIN t2 AS b ON a.x = b.x JOIN t3 AS c ON a.x = ghost.y WHERE d > 1 LIMIT 1"),
+  ).toContain("JOIN_DANGLING_REF");
+  // 表名即别名（未写 AS）时不应误报
+  expect(codes("SELECT t1.x FROM t1 JOIN t2 ON t1.x = t2.x WHERE d > 1 LIMIT 1")).not.toContain("JOIN_DANGLING_REF");
+  // 限定名列也按裸列判：b.y 未进 GROUP BY → 静默给错值
+  expect(
+    codes("SELECT a.x, b.y, count() AS n FROM t1 AS a JOIN t2 AS b ON a.id = b.id WHERE d > 1 GROUP BY a.x LIMIT 10"),
+  ).toContain("GROUP_BY_SELECT_MISMATCH");
+  // 全部限定列都在 GROUP BY → 干净
+  expect(
+    codes("SELECT a.x, a.y, count() AS n FROM t1 AS a WHERE d > 1 GROUP BY a.x, a.y LIMIT 10"),
+  ).not.toContain("GROUP_BY_SELECT_MISMATCH");
+});
+
 test("[H] fail-open：体检从不改写、从不拒绝，只产出提示", () => {
   const bad = "SELECT * FROM t";
   const findings = lintSql(bad);
@@ -180,6 +199,21 @@ test("[I2] dogfood：取值分布工具自己拼的 SQL，除已说明的例外�
   // 唯一命中 NO_WHERE —— **这是该工具的设计本意**：它就是"取样看取值分布"，
   // 不加 WHERE 才能看到全量取值域；结果已标注 approximate / scanLimit，可信度如实说明。
   expect(found).toEqual(["NO_WHERE"]);
+});
+
+test("[G5] 取证要求与 lint 回灌在运行时可见，不只在单测里成立", () => {
+  const adapter = readFileSync(fileURLToPath(new URL("../scripts/metabase-mcp.mjs", import.meta.url)), "utf8");
+  // run_native_query 成功路径与 construct_query 校验路径都要把提示回灌给模型（轨迹里能看到）
+  expect((adapter.match(/lintSummary\(lintSql\(/g) || []).length, "lint 结果未接进适配器").toBeGreaterThanOrEqual(2);
+  expect(adapter, "查询结果未带 lint 摘要").toContain("const lint = lintSummary(lintSql(check.sql))");
+
+  const skill = readFileSync(
+    fileURLToPath(new URL("../skills/business-data-query/SKILL.md", import.meta.url)),
+    "utf8",
+  );
+  // 步骤 3 的跨表取证要求必须在技能正文里可见，否则模型只会裸写 JOIN
+  expect(skill).toContain("search_columns");
+  expect(skill).toContain("get_table_relationships");
 });
 
 test("[J] sargable：谓词列被函数包裹 → 全扫且掩盖范围", () => {

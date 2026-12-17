@@ -1,4 +1,5 @@
 import { test, expect } from "vitest";
+import { readFileSync } from "node:fs";
 import {
   alertNextRunAt,
   buildUnattendedConclusion,
@@ -16,6 +17,7 @@ import {
   alertAboveFromPrompt,
   fillCountAbove,
   applyScheduledCountFacts,
+  deterministicAlertConclusion,
   formatScheduledCountFacts,
   markerFromCountText,
   parseAlertMarker,
@@ -551,4 +553,42 @@ test("validateTiming：拒绝短于 1 分钟的周期", () => {
   // `* * * * *` = 每分钟，刚好 = 60s，应通过；更密的需要 6 段（本项目已拒绝）。
   expect(validateTiming({ cron: "* * * * *" })).toBe(null);
   expect(validateTiming({ cron: "* * * * * *" })).toMatch(/5 段/);
+});
+
+const COMPLETE_COUNT_REPORT = [
+  "complete: true",
+  "unique: 2",
+  "timezone: Asia/Shanghai",
+  "range: 2026-12-11 12:00 .. 2026-12-11 12:00",
+  "above: 300",
+  "over_count: 0",
+  "hours:",
+  "2026-12-11 12:00\t2",
+].join("\n");
+
+test("deterministicAlertConclusion：计数完整时服务端直接出协议结论，不依赖模型正文", () => {
+  const normal = deterministicAlertConclusion(COMPLETE_COUNT_REPORT, "NORMAL")!;
+  expect(normal.startsWith("[NORMAL]")).toBe(true);
+  expect(normal).toContain("时间窗口：2026-12-11 12:00 至 2026-12-11 12:00");
+  expect(normal).toContain("当前数量：2");
+  expect(normal).toContain("未破线");
+  const spike = deterministicAlertConclusion(COMPLETE_COUNT_REPORT.replace("above: 300", "above: 1"), "SPIKE")!;
+  expect(spike.startsWith("[SPIKE]")).toBe(true);
+  expect(spike).toContain("已破线");
+});
+
+test("deterministicAlertConclusion：没有事实也没有标记才返回 null，NO_DATA 仍走协议句", () => {
+  expect(deterministicAlertConclusion("", null)).toBeNull();
+  expect(deterministicAlertConclusion("reason: 没翻完", null)).toBeNull();
+  // 计数不完整由 markerFromCountText 自己判成 NO_DATA，不猜数。
+  expect(deterministicAlertConclusion("complete: false\nreason: 没翻完", null)).toBe(SCHEDULE_UNGROUNDED_ALERT);
+  expect(deterministicAlertConclusion("", "NO_DATA")).toBe(SCHEDULE_UNGROUNDED_ALERT);
+});
+
+test("空正文修复接线：三处收束用服务端确定性结论，候选切换不清空已取到的计数", () => {
+  const src = readFileSync(new URL("../src/chat.ts", import.meta.url), "utf8");
+  expect(src.match(/deterministicAlertConclusion\(countReportText, countMarker\)/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+  expect(src).toContain("if (loop.countMarker) countMarker = loop.countMarker;");
+  expect(src).toContain("if (loop.countReportText) countReportText = loop.countReportText;");
+  expect(src).not.toContain('countReportText = loop.countReportText || "";');
 });

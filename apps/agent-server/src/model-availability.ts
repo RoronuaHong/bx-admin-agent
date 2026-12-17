@@ -214,6 +214,16 @@ export function clearModelCooldown(modelId: string): boolean {
 }
 
 /**
+ * 冷却「代次」：每次 clearAllModelCooldowns 都会 +1。
+ * 启动时的 restoreModelCooldowns 是 fire-and-forget 异步：它 await 持久层期间，用户可能已经点了重启
+ * 清空冷却；若旧快照晚到又把冷却写回，重启就白清了。恢复方记录代次，写入前发现代次已变则放弃。
+ */
+let cooldownEpoch = 0;
+export function cooldownEpochNow(): number {
+  return cooldownEpoch;
+}
+
+/**
  * 清掉全部冷却（定时任务「重启」这类显式恢复动作专用）。
  *
  * 普通请求只清「重检确认已恢复」的单个模型；重启的语义是「重新检查模型是否可用」，
@@ -222,6 +232,8 @@ export function clearModelCooldown(modelId: string): boolean {
  * 避免下次进程启动又从库里读回旧冷却。best-effort：失败只告警，绝不阻断重启。
  */
 export async function clearAllModelCooldowns(): Promise<number> {
+  // 代次先自增：让任何在途的启动恢复快照作废，避免它晚到把刚清掉的旧冷却写回。
+  cooldownEpoch += 1;
   const ids = new Set<string>([...quotaCooldownUntil.keys(), ...quotaCooldownStatus.keys()]);
   if (modelCooldownPersistenceEnabled()) {
     try {

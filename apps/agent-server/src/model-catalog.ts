@@ -42,6 +42,19 @@ export interface ModelRecheckResult {
   added: string[];
 }
 
+/**
+ * 重检口径的调用方差异：
+ * - 定时运行的「全挂后重检」：按额度预检把仍耗尽的模型冷却、所有 key 都耗尽时跳过目录（省额度）；
+ * - 显式「重启」：冷却已在入口全部清空，这里只摸清当前状态，**不再把刚清掉的冷却写回去**
+ *   （额度耗尽的 402 与目录下架的 404 都不写——交给这一期亲自探测后再据实冷却）；
+ *   且即使所有已知 key 都判耗尽也要拉一次目录——否则「重启重检」直接早退，等于什么都没查。
+ */
+export interface ModelRecheckOptions {
+  forceCatalogDiscovery?: boolean;
+  /** 只读重检：不写任何新冷却（额度 402 / 下架 404 都不写），用于重启入口。 */
+  skipCooldownWrites?: boolean;
+}
+
 const EMPTY: ModelRecheckResult = { models: [], recovered: [], delisted: [], added: [] };
 
 /** 重检总开关：`MODEL_CATALOG_DISCOVERY=off` 回滚到「静态名单 + 日切冷却」的旧行为。 */
@@ -183,6 +196,7 @@ function synthesize(model: DiscoveredModel, template: ModelEntry, used: Readonly
 export async function recheckModelAvailability(
   registered: readonly ModelEntry[],
   signal?: AbortSignal,
+  options: ModelRecheckOptions = {},
 ): Promise<ModelRecheckResult> {
   if (!catalogDiscoveryEnabled() || signal?.aborted) return { ...EMPTY, models: [...registered] };
   const template = openRouterTemplate(registered);
@@ -217,8 +231,9 @@ export async function recheckModelAvailability(
         if (!quotaExhausted(quota)) everyKnownKeyExhausted = false;
         for (const m of group) {
           if (quotaExhausted(quota)) {
-            // 与开场预检同一口径：日额度耗尽冷却到 UTC 日切，不是笼统的 6 小时。
-            noteDailyQuotaExhausted(m.id);
+            // 重启已经清空全部冷却：这里只刷新额度缓存，绝不把刚清掉的冷却又写回去，
+            // 否则这一期仍按旧名单跳过模型，表现就是「点了重启什么都没检查」。
+            if (!options.skipCooldownWrites) noteDailyQuotaExhausted(m.id);
           } else if (quotaCooldownStatus.get(m.id) === "402") {
             if (clearModelCooldown(m.id)) {
               recovered.add(m.id);
@@ -228,7 +243,9 @@ export async function recheckModelAvailability(
         }
       }),
     );
-    if (everyKnownKeyExhausted && !anyKeyRecovered) {
+    // 显式重启必须真的拉一次目录：所有已知 key 都判耗尽时跳过目录只是「省额度」优化，
+    // 不能让「重新检查模型」变成直接早退——新上架的模型可能就在目录里。
+    if (everyKnownKeyExhausted && !anyKeyRecovered && !options.forceCatalogDiscovery) {
       console.log("[model:recheck] 所有已知密钥的免费日额度均已耗尽，跳过目录发现（新模型共用同一 key，必然同样超限）");
       return { models: [...registered], recovered: [...recovered], delisted: [], added: [] };
     }
@@ -252,11 +269,15 @@ export async function recheckModelAvailability(
       const name = (m.name || "").toLowerCase();
       if (!name) continue;
       if (!catalogIds.has(name)) {
-        // 目录中已无此免费端点：冷却 402（额度 / 免费端点了），并从恢复集合里撤掉。
-        noteDownFailure(m.id, "model http 404: OpenRouter 目录已无此免费模型（重检）");
-        if (quotaCooldownStatus.get(m.id) === "404") {
-          delisted.add(m.id);
-          recovered.delete(m.id);
+        // 目录中已无此免费端点：正常重检冷却 402（额度 / 免费端点了），并从恢复集合里撤掉。
+        // 重启入口是只读重检（skipCooldownWrites）：不写 404 冷却，让这一期亲自探测后再据实决定，
+        // 否则「刚清完冷却」转头又被本函数写回，等于没清。
+        if (!options.skipCooldownWrites) {
+          noteDownFailure(m.id, "model http 404: OpenRouter 目录已无此免费模型（重检）");
+          if (quotaCooldownStatus.get(m.id) === "404") {
+            delisted.add(m.id);
+            recovered.delete(m.id);
+          }
         }
       } else if (quotaCooldownStatus.get(m.id) === "404") {
         // 之前被判下架、现在目录里又有了 → 重新上架，清掉 404 冷却。
@@ -288,23 +309,27 @@ export async function recheckModelAvailability(
  *
  * ① 作废旧冷却：402/404/429/500 都只代表上次失败时的状态，不清掉的话重启触发的那一期
  *    仍按旧名单跳过模型，等于「重启了但没重新检查」；
- * ② 重新查额度 / 目录：确实仍耗尽或已下架的模型会按既有口径重新冷却。
+ * ② 刷新额度缓存 + 拉目录：只摸清当前状态，**不**按旧口径把刚清掉的冷却立刻写回——
+ *    重启触发的那一期要亲自探测每个模型，否则仍然照着预检名单跳过，等于没检查。
  * best-effort：任一步失败都不阻断重启，交给候选链正常探测。
  */
 export async function recheckModelsForScheduleRestart(models: readonly ModelEntry[]): Promise<ModelRecheckResult> {
   const cleared = await clearAllModelCooldowns();
   let result: ModelRecheckResult;
   if (catalogDiscoveryEnabled()) {
-    // recheckModelAvailability 内部会先 invalidateQuotaPreflightCache 再查额度与目录。
-    result = await recheckModelAvailability(models);
+    // 内部先 invalidateQuotaPreflightCache 再查额度与目录；两个开关保证「重启 = 真重新查」。
+    result = await recheckModelAvailability(models, undefined, {
+      forceCatalogDiscovery: true,
+      skipCooldownWrites: true,
+    });
   } else {
     // 目录发现关闭时上面的重检会早退；重启仍要重新查一次额度，避免刚清掉的冷却又被旧缓存写回。
     invalidateQuotaPreflightCache();
     try {
+      // 只刷新缓存，不按结果重新冷却（重启的语义是让这一期重新探测，不是继续沿用预检名单）。
       const exhausted = await findExhaustedQuotaModels(models);
-      for (const id of exhausted) noteDailyQuotaExhausted(id);
       if (exhausted.size) {
-        console.log(`[model:recheck] 重启额度重检：${exhausted.size} 个模型额度仍已耗尽，保持冷却`);
+        console.log(`[model:recheck] 重启额度重检：${exhausted.size} 个模型额度仍已耗尽，交由重启后的这一期重新探测`);
       }
     } catch (err) {
       console.warn(`[model:recheck] 重启额度重检失败（不影响候选）：${String((err as Error)?.message || err)}`);

@@ -224,6 +224,53 @@ const RATE_ADMIN_PER_MIN = Math.max(0, Number(process.env.RATE_LIMIT_ADMIN_PER_M
  * 结果是一轮跑完却没有收尾文本。交互式有人盯着可以追问，无人值守只能靠预算给够。
  */
 const SCHEDULE_MAX_TOOL_ROUNDS = Math.max(1, Number(process.env.MCP_SCHEDULE_MAX_TOOL_ROUNDS || 28));
+
+/** 服务端兜底落库时重建步骤所需的最小事件形状（兼容旧事件缺 executed）。 */
+type StepRebuildEvent = {
+  type: string;
+  id?: string;
+  name?: string;
+  server?: string;
+  args?: string;
+  ok?: boolean;
+  executed?: boolean;
+  text?: string;
+};
+type RebuiltStep = {
+  id?: string;
+  name: string;
+  status: string;
+  server?: string;
+  args?: string;
+  result?: string;
+};
+
+/** 与前端 toStored 同口径：未执行=refused，无结果=interrupted，失败=error，成功=ok。 */
+export function rebuildStepsFromEvents(events: readonly StepRebuildEvent[]): RebuiltStep[] {
+  const toolResults = new Map<string, { ok: boolean; executed: boolean; text?: string }>();
+  for (const event of events) {
+    if (event.type === "tool_result" && event.id) {
+      toolResults.set(event.id, { ok: event.ok === true, executed: event.executed !== false, text: event.text });
+    }
+  }
+  return events
+    .filter((event) => event.type === "tool_call")
+    .map((event) => {
+      const res = event.id ? toolResults.get(event.id) : undefined;
+      const status = !res ? "interrupted" : res.executed === false ? "refused" : res.ok === false ? "error" : "ok";
+      const result = res?.text ? capTail(res.text, SNAPSHOT_STEP_RESULT_CAP) : undefined;
+      const args = event.args ? capTail(event.args, SNAPSHOT_STEP_ARGS_CAP) : undefined;
+      return {
+        ...(event.id ? { id: event.id } : {}),
+        name: event.name || "",
+        status,
+        ...(event.server ? { server: event.server } : {}),
+        ...(args ? { args } : {}),
+        ...(result ? { result } : {}),
+      };
+    });
+}
+
 /**
  * 无人值守任务的执行指引（通用流程语，不含任何业务词）。
  * 两个坑都来自「同一个对话被反复跑」这个形态：
@@ -334,6 +381,8 @@ async function consumeTask(
     maxRounds?: number;
     /** 无人值守运行：最后一轮摘掉工具，强制模型收尾写结论（不定时任务不传）。 */
     forceWrapUp?: boolean;
+    /** 显式重启触发的那一期：跳过开场额度预检，让候选链亲自探测每个模型。 */
+    recheckModels?: boolean;
     /** 任务级附加指引：拼进系统提示动态段，不进用户可见历史（无人值守任务用）。 */
     taskGuide?: string;
     /** 本轮不注入的内置工具名（预警任务摘掉出图/导出，避免脏产物）。 */
@@ -608,27 +657,9 @@ async function persistTaskOutcome(task: ChatTask): Promise<boolean> {
   }
   const doc = await getConversation(task.conversationId);
   const existing = (doc?.messages || []) as StoredMessage[];
-  const toolResults = new Map<string, { ok: boolean; text?: string }>();
-  for (const event of task.buffer) {
-    if (event.type === "tool_result") toolResults.set(event.id, { ok: event.ok, text: event.text });
-  }
-  // 与前端 toStored 的「最近一段保留细节」对称：服务端兜底落库也带上查询词与返回来源，
-  // 但按同样上限裁剪，避免 fetch_url 整页等超长结果无限撑大文档。
-  const steps: StoredMessage["steps"] = task.buffer
-    .filter((event) => event.type === "tool_call")
-    .map((event) => {
-      const res = toolResults.get(event.id);
-      const result = res?.text ? capTail(res.text, SNAPSHOT_STEP_RESULT_CAP) : undefined;
-      const args = event.args ? capTail(event.args, SNAPSHOT_STEP_ARGS_CAP) : undefined;
-      return {
-        id: event.id,
-        name: event.name,
-        status: res?.ok === false ? "error" : "ok",
-        ...(event.server ? { server: event.server } : {}),
-        ...(args ? { args } : {}),
-        ...(result ? { result } : {}),
-      };
-    });
+  // 与前端 toStored 同口径：未执行=refused，无结果=interrupted，失败=error，成功=ok。
+  // 与前端一样按上限裁剪查询词与返回来源，避免 fetch_url 整页撑大快照。
+  const steps: StoredMessage["steps"] = rebuildStepsFromEvents(task.buffer as readonly StepRebuildEvent[]);
   // 推理面板相关字段重建（与前端 toStored 对称）：客户端断开后由服务端代为落库，
   // 思考过程 / 任务规划必须从事件缓冲里拼回，否则刷新后推理面板内容丢失。
   let thinking = "";
@@ -2475,12 +2506,13 @@ export function createApp() {
     const live = (await getSchedule(schedule.id)) ?? schedule;
     const wake = String(live.wakeReason || schedule.wakeReason || "").trim();
     const runTrigger = wake ? "wake" : (live.runRequestedAt ?? schedule.runRequestedAt) !== undefined ? "manual" : "schedule";
-    // 重启触发的那一期：消费一次性标记，让通知文案写成「已重启」而非普通启动确认。
-    const restart = consumeRestart(schedule.id);
     const runStartedAt = Date.now();
     // 紧邻 startTask 前再查一次：上面 getSchedule 是 await，期间用户可能在专属对话发了交互消息
     // （unattended 只能防「被抢占」，防不了定时任务反过来顶掉交互任务）。被占则跳过本期，下 tick 补跑。
     if (isTaskRunning(conversationId)) return "skipped";
+    // 重启标记必须在所有 skip 之后才消费：否则这一期被占用跳过时标记已被吞掉，
+    // 下一 tick 补跑的那一期拿不到 recheckModels，「重启重新检查模型」就失效了。
+    const restart = consumeRestart(schedule.id);
     const task = startTask({
       conversationId,
       userText: wake ? `【事件唤醒】${wake}\n\n${live.prompt}` : live.prompt,
@@ -2510,6 +2542,8 @@ export function createApp() {
           ? Math.min(SCHEDULE_MAX_TOOL_ROUNDS, Math.max(1, Number(process.env.MCP_SCHEDULE_ALERT_MAX_TOOL_ROUNDS) || 12))
           : SCHEDULE_MAX_TOOL_ROUNDS,
         forceWrapUp: true,
+        // 重启触发的这一期：冷却已在重启入口清空，这里不再按旧预检名单跳过模型，亲自探测一遍。
+        recheckModels: restart,
         // 预警：不注入报告型「必须出图」指引；并硬摘 render_chart / export_data。
         taskGuide: `${scheduleRunFacts(live, runStartedAt)}\n\n${onAlert ? `${SCHEDULE_ALERT_TASK_GUIDE}\n\n${SCHEDULE_ALERT_GUIDE}` : SCHEDULE_TASK_GUIDE}`,
         omitBuiltinTools: deniedTools,

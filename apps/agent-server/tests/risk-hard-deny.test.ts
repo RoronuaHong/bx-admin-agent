@@ -12,7 +12,7 @@ import { test, expect, describe, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { isHardDenied, resolveToolRisk, verdictNeedsConfirm } from "../src/risk.js";
+import { isHardDenied, isNativeSqlRejected, resolveToolRisk, verdictNeedsConfirm } from "../src/risk.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CHAT_SRC = resolve(__dirname, "..", "src", "chat.ts");
@@ -102,5 +102,34 @@ describe("MCP_UNKNOWN_TOOLS 显式策略真实生效", () => {
     const v = resolveToolRisk("fs_read");
     expect(v.deny).toBe(false);
     expect(isHardDenied(v)).toBe(false);
+  });
+});
+
+describe("工具作用域（P1 测试补齐：低风险子集）", () => {
+  test("原生 SQL 工具：非只读查询硬拒，只读查询放行，参数缺字段也不误放行", () => {
+    const tools = ["run_native_query", "execute_sql"];
+    // 写操作 / 危险构造 → 硬拒
+    expect(isNativeSqlRejected(tools, "run_native_query", { query: "DELETE FROM t" })).toBe(true);
+    expect(isNativeSqlRejected(tools, "execute_sql", { sql: "SELECT 1; DROP TABLE t" })).toBe(true);
+    // 只读查询 → 放行
+    expect(isNativeSqlRejected(tools, "run_native_query", { query: "SELECT 1" })).toBe(false);
+    // 没带 SQL 字段 → 按未知保守硬拒（不能静默放行）
+    expect(isNativeSqlRejected(tools, "run_native_query", {})).toBe(true);
+    // 不在只读工具清单里的工具不受此判据影响
+    expect(isNativeSqlRejected(tools, "get_card", { query: "DELETE FROM t" })).toBe(false);
+  });
+
+  test("会话只读授权只对未声明工具生效，已声明 write 工具不被降级", () => {
+    const grant = new Set(["bi"]);
+    // 未声明的 MCP 工具 + 已授权服务器 → 降为 read（resolveToolRisk 的 applyGrant 分支）
+    const v = resolveToolRisk("mcp__bi__totally_undeclared", grant);
+    expect(v.unknown).toBe(true);
+    expect(v.level).toBe("read");
+    expect(v.source).toBe("grant");
+    // 内置工具（已登记，如工作区写 fs_write=write）不因 grant 降级为 read。
+    const builtin = resolveToolRisk("fs_write", grant);
+    expect(builtin.unknown).toBe(false);
+    expect(builtin.level).not.toBe("read");
+    expect(builtin.source).toBe("builtin");
   });
 });

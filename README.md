@@ -69,7 +69,7 @@ pnpm dev:web
 
 - **工作区文件**：`fs_read` `fs_ls` `fs_glob` `fs_grep` `fs_write` `fs_edit` `fs_delete`（删除**走确认闸门**：不可逆）
 - **定时任务**：`list_schedules`（只读）`manage_schedule`（创建 / 暂停 / 恢复 / 删除，**走确认闸门**——会产生无人值守周期运行）
-- **产物交付**：`export_data`（xlsx / csv / json / md / docx / pdf / html / txt）
+- **产物交付**：`export_data`（xlsx / csv / json / md / docx / pdf / html / txt / pptx）
 - **图表**：`render_chart`（前端本地渲染，数据不出本机）
 - **规划与委派**：`write_todos` `task`（子代理，独立上下文、只回摘要）
 - **知识与检索**：`read_skill` `search_tools` `search_knowledge` `knowledge_sources` `web_search` `fetch_url` `search_dingtalk_doc`（钉钉文档只读检索，凭证缺失时返回配置指引）

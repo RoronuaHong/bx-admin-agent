@@ -36,7 +36,7 @@ import { deleteSchedule, listSchedules, patchSchedule } from "./schedules.js";
 import { formatScheduleListLine, SCHEDULE_LIST_FREQUENCY_RULE } from "./notify/deliver.js";
 import { pickNotifyPolicy, pickPurpose } from "./schedule-alert.js";
 import { type ToolSpec, safeJsonParse } from "./models.js";
-import { readSkill } from "./skills.js";
+import { listSkillCatalog, readSkill } from "./skills.js";
 import { search as ragSearch, listSources as ragSources } from "./rag/store.js";
 import { addMemory, listMemory } from "./memory.js";
 import { appendAudit } from "./audit.js";
@@ -2014,8 +2014,12 @@ export async function execBuiltin(
       return { ok: true, text: "", clarification: result.value };
     }
     case "read_skill": {
-      const content = readSkill(str(args, "name"));
-      if (!content) return { ok: false, text: `技能不存在：${str(args, "name")}` };
+      const name = str(args, "name");
+      const content = readSkill(name);
+      if (!content) {
+        const disabled = listSkillCatalog().some((skill) => skill.dir === name && !skill.enabled);
+        return { ok: false, text: disabled ? `技能已禁用：${name}` : `技能不存在：${name}` };
+      }
       return { ok: true, text: content };
     }
     case "render_chart": {

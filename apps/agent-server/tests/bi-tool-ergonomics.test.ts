@@ -404,3 +404,20 @@ test("[U] 歧义信号只给信号：工具委托纯函数投影，描述不替�
   expect(semantic).toContain("export function ambiguityFor(");
   expect(semantic).toContain("export function metricDefinitions(");
 });
+
+test("[V] 业务取数技能保持启用，去重默认口径与资源纪律一致", () => {
+  // .data 是运行时目录、不进版本库：全新检出没有 state 文件就等于没有禁用项，也必须通过。
+  const statePath = fileURLToPath(new URL("../.data/skills-state.json", import.meta.url));
+  if (existsSync(statePath)) {
+    const disabled = JSON.parse(readFileSync(statePath, "utf8")).disabled || [];
+    expect(disabled, "business-data-query 不得被全局禁用").not.toContain("business-data-query");
+  }
+
+  const skill = readFileSync(
+    fileURLToPath(new URL("../skills/business-data-query/SKILL.md", import.meta.url)),
+    "utf8",
+  );
+  expect(skill, "示例不得再把默认去重写成 uniqExact").not.toContain("聚合默认用 `uniqExact` 精确去重");
+  expect(skill, "趋势/看板近似口径必须写进示例说明").toContain("趋势 / 看板优先 `uniq()` 近似");
+  expect(skill, "同批拦截后应明确下一次工具轮即可重试，无需用户重新发问").toContain("不需要用户重新发问");
+});

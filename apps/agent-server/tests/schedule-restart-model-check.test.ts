@@ -27,6 +27,9 @@ const savedEnv: Record<string, string | undefined> = {};
 let server: http.Server;
 let quotaRemaining = 0;
 let quotaHits = 0;
+let catalogHits = 0;
+/** mock 目录返回的免费模型 id；默认包含已注册模型，测试可改成「目录里没有它」来验证下架分支。 */
+let catalogModelIds: string[] = ["kept/model:free"];
 let scheduleId: string | undefined;
 
 beforeEach(async () => {
@@ -36,6 +39,8 @@ beforeEach(async () => {
   resetQuotaPreflightForTest();
   resetCatalogForTest();
   quotaHits = 0;
+  catalogHits = 0;
+  catalogModelIds = ["kept/model:free"];
   quotaRemaining = 0;
 
   server = http.createServer((req, res) => {
@@ -52,10 +57,11 @@ beforeEach(async () => {
       return;
     }
     if (req.url === "/api/v1/models") {
+      catalogHits += 1;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
-          data: [{ id: "kept/model:free", pricing: { prompt: "0", completion: "0" }, context_length: 1000 }],
+          data: catalogModelIds.map((id) => ({ id, pricing: { prompt: "0", completion: "0" }, context_length: 1000 })),
         }),
       );
       return;
@@ -139,4 +145,50 @@ test("目录发现关闭时，重启仍会重查额度（不会因早退跳过�
   expect(quotaHits).toBeGreaterThan(hitsBefore);
   expect(quotaCooldownUntil.has(model.id)).toBe(false);
   expect((await findExhaustedQuotaModels([model])).size).toBe(0);
+});
+
+test("额度仍判耗尽时，重启不会把旧冷却写回，且强制拉目录（真重新检查）", async () => {
+  const schedule = await createSchedule({
+    conversationId: "conv-restart-recheck-exhausted",
+    ownerKey: OWNER,
+    prompt: "跑一期",
+    cron: "0 9 * * *",
+  });
+  scheduleId = schedule.id;
+  const model = listModels()[0]!;
+  // 先按耗尽缓存一次，并记下旧冷却；这一用例里额度始终不回充。
+  await findExhaustedQuotaModels([model]);
+  noteDailyQuotaExhausted(model.id);
+  expect(quotaCooldownUntil.has(model.id)).toBe(true);
+  const quotaBefore = quotaHits;
+  const catalogBefore = catalogHits;
+
+  await restartSchedule(schedule.id, OWNER);
+
+  // 额度缓存刷新过（真的重查了），但冷却没有被预检名单写回——重启后的这一期要亲自探测模型。
+  expect(quotaHits).toBeGreaterThan(quotaBefore);
+  expect(quotaCooldownUntil.has(model.id)).toBe(false);
+  expect(quotaCooldownStatus.has(model.id)).toBe(false);
+  // 所有已知 key 都判耗尽也必须拉一次目录，否则「重启重检」直接早退成空跑。
+  expect(catalogHits).toBeGreaterThan(catalogBefore);
+});
+
+test("重启只读重检：已注册模型不在目录里也不写回 404 冷却（交给这一期亲自探测）", async () => {
+  catalogModelIds = ["newly/listed:free"]; // 已注册的 kept/model:free 不在目录里 → 普通重检会判下架写 404
+  const schedule = await createSchedule({
+    conversationId: "conv-restart-catalog-delist",
+    ownerKey: OWNER,
+    prompt: "跑一期",
+    cron: "0 9 * * *",
+  });
+  scheduleId = schedule.id;
+  const model = listModels()[0]!;
+  noteDailyQuotaExhausted(model.id);
+  expect(quotaCooldownUntil.has(model.id)).toBe(true);
+
+  await restartSchedule(schedule.id, OWNER);
+
+  // 重启重检是只读的：既不留旧的 402，也不因目录缺失新写 404——全部交给这一期探测后据实冷却。
+  expect(quotaCooldownUntil.has(model.id)).toBe(false);
+  expect(quotaCooldownStatus.has(model.id)).toBe(false);
 });

@@ -6,6 +6,8 @@
 // 「发生了什么 + 下一步做什么」，对齐清晰报错的最佳实践。
 import { test, expect, beforeEach, afterEach } from "vitest";
 import {
+  clearAllModelCooldowns,
+  cooldownEpochNow,
   modelAvailabilityStatus,
   noteDailyQuotaExhausted,
   noteDownFailure,
@@ -22,6 +24,17 @@ beforeEach(() => {
 afterEach(() => {
   quotaCooldownUntil.clear();
   quotaCooldownStatus.clear();
+});
+
+test("clearAllModelCooldowns 递增代次并清空冷却（供启动恢复识别陈旧快照）", async () => {
+  noteDailyQuotaExhausted("epoch-model");
+  expect(quotaCooldownUntil.has("epoch-model")).toBe(true);
+  const before = cooldownEpochNow();
+  const cleared = await clearAllModelCooldowns();
+  expect(cleared).toBeGreaterThan(0);
+  expect(cooldownEpochNow()).toBe(before + 1);
+  expect(quotaCooldownUntil.has("epoch-model")).toBe(false);
+  expect(quotaCooldownStatus.has("epoch-model")).toBe(false);
 });
 
 test("每日免费额度耗尽归为 402（欠费 / 额度耗尽），而不是 429 限流", () => {

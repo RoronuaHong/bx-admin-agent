@@ -24,6 +24,8 @@ test("[F-P0-2] UNKNOWN_SETTING(Code 115) 必须被识别为资源类错误", () 
   const hint = classifyUpstreamError(err);
   expect(hint).toBeTruthy();
   expect(String(hint)).toMatch(/setting|SETTINGS|设置/i);
+  // 归因必须说清是护栏 SETTINGS 与 CK 版本不匹配，而不是让模型去改业务 SQL（旧版会误导方向）。
+  expect(String(hint)).toContain("不必改业务 SQL");
 });
 
 // ---------------------------------------------------------------- P0-3

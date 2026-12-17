@@ -11,6 +11,7 @@
 import { test, expect, beforeEach, afterAll } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { clearAllModelCooldowns } from "../src/model-availability.js";
 import {
   findExhaustedQuotaModels,
   parseKeyQuota,
@@ -133,7 +134,7 @@ afterAll(() => {
   server.close();
 });
 
-async function run(conversationId: string, opts: { forceWrapUp?: boolean } = {}) {
+async function run(conversationId: string, opts: { forceWrapUp?: boolean; recheckModels?: boolean } = {}) {
   step = 0;
   chatCalls = 0;
   toolRoundCalls = 0;
@@ -164,6 +165,15 @@ test("[D] 交互式 + 额度耗尽 → fail-open：照旧尝试（预检可能�
   // 两个代理轮 = 第 0 轮取证据 + 第 1 轮结论；没有被预检挡在门外
   // （事后核验等无工具辅助调用不计——它们不是代理轮）。
   expect(toolRoundCalls, "交互式只把耗尽模型排到队尾，不断对话").toBe(2);
+  expect(r.text).toContain("预检放行后的正常结论");
+}, 30000);
+
+test("[G] 重启触发的一期：冷却已清 + 不再按旧预检名单跳过，亲自探测模型", async () => {
+  quotaRemaining = 0;
+  // 复刻 restartSchedule 的入口动作：清掉上一期写下的冷却。
+  await clearAllModelCooldowns();
+  const r = await run("qp-restart-recheck", { forceWrapUp: true, recheckModels: true });
+  expect(chatCalls, "重启这一期应亲自探测模型，而不是照旧名单跳过").toBeGreaterThan(0);
   expect(r.text).toContain("预检放行后的正常结论");
 }, 30000);
 

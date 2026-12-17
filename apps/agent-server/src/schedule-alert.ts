@@ -306,6 +306,25 @@ export function applyScheduledCountFacts(input: {
   return rest ? `${facts}\n\n${rest}` : facts;
 }
 
+/**
+ * 预警任务在「计数已确定」时由服务端直接写出的协议结论。
+ *
+ * 思考类模型在综合轮 / 补位收尾里可能只产出 reasoning、正文为空（实测形态：思考里写着
+ * 「输出预警格式」，正文一个字没有）。计数来自 count_list_by_time 的确定性摘要，不依赖
+ * 模型措辞，所以这种 run 也必须写出 [SPIKE]/[NORMAL] 与事实行，而不是落
+ * CONCLUSION_GAP_AFTER_TOOLS。没有任何可核对事实也没有标记时返回 null，交调用方诚实兜底。
+ */
+export function deterministicAlertConclusion(
+  report: string,
+  marker: AlertMarker | null,
+): string | null {
+  const facts = formatScheduledCountFacts(report);
+  const decided = marker ?? markerFromCountText(report);
+  if (decided === "NO_DATA") return SCHEDULE_UNGROUNDED_ALERT;
+  if (facts) return decided ? `[${decided}]\n${facts}` : facts;
+  return decided ? `[${decided}]` : null;
+}
+
 export function pickNotifyPolicy(value?: unknown): ScheduleNotifyPolicy {
   return value === "on_alert" ? "on_alert" : "always";
 }

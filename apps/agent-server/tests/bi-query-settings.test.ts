@@ -100,3 +100,27 @@ test("[S8] appendClickHouseSettings：数值 0 视为关闭/不限制不追加�
   expect(out).toContain("max_execution_time=90");
   expect(out).not.toContain("max_estimated_execution_time");
 });
+
+test("[S9] overflow mode 只接受 throw/break，非法值一律回落 fail-loud", () => {
+  expect(defaultClickHouseSettings({}).result_overflow_mode).toBe("throw");
+  expect(defaultClickHouseSettings({ BI_CH_RESULT_OVERFLOW_MODE: "" }).result_overflow_mode).toBe("throw");
+  expect(defaultClickHouseSettings({ BI_CH_RESULT_OVERFLOW_MODE: "garbage" }).result_overflow_mode).toBe("throw");
+  // 大小写 / 空白归一化；显式 break 才允许看板友好的静默截断
+  expect(defaultClickHouseSettings({ BI_CH_RESULT_OVERFLOW_MODE: " BREAK " }).result_overflow_mode).toBe("break");
+  expect(defaultClickHouseSettings({ BI_CH_TIMEOUT_OVERFLOW_MODE: "oops" }).timeout_overflow_mode).toBe("throw");
+  // 非法值不得拼进 SQL（否则就是 Code 115 / UNKNOWN_SETTING 事故形态）
+  const sql = appendClickHouseSettings("SELECT 1", defaultClickHouseSettings({ BI_CH_RESULT_OVERFLOW_MODE: "garbage" }));
+  expect(sql).toContain("result_overflow_mode='throw'");
+  expect(sql).not.toContain("garbage");
+});
+
+test("[S10] 上游故障提示只讲查询失败/缩窗，不把故障说成“库里没有”", () => {
+  const timeout = classifyUpstreamError("Code: 394. DB::Exception: query was cancelled (TIMEOUT)") || "";
+  expect(timeout).toContain("查询被取消");
+  for (const phrase of ["库里没有", "无数据", "数据源没这个数"]) {
+    expect(timeout, `超时提示里不得出现「${phrase}」`).not.toContain(phrase);
+  }
+  // 普通 5xx / 连接失败不在资源类错误里，回落通用文案（由适配器静态断言锁住措辞）
+  expect(classifyUpstreamError("502 Bad Gateway")).toBeNull();
+  expect(classifyUpstreamError("connect ECONNREFUSED 127.0.0.1:1")).toBeNull();
+});

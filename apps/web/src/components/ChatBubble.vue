@@ -224,7 +224,7 @@ function stepSegments(step: { result?: string }): StepSegment[] {
                   :aria-controls="step.result ? `step-result-${step.id}` : undefined"
                   @click="toggleStep(b, step)"
                 >
-                  <span class="mcp-dot" :class="stepClass(step.status)"></span>
+                  <span class="mcp-dot" :class="stepClass(step.status)" aria-hidden="true"></span>
                   <span class="step-name" :title="step.name">{{ stepLabel(step) ?? toolDisplayName(step.name, uiLocale) }}</span>
                   <span v-if="stepQuery(step)" class="step-server" :title="stepQuery(step) ?? undefined">「{{ stepQuery(step) }}」</span>
                   <span v-if="showToolServer(step.name, step.server)" class="step-server" :title="step.server">{{ step.server }}</span>
@@ -252,7 +252,7 @@ function stepSegments(step: { result?: string }): StepSegment[] {
               <div class="subagents__head">{{ tx("子代理", "Subagents", "Subagentes", "उप-एजेंट") }}</div>
               <div v-for="sa in b.subagents" :key="sa.id" class="subagent" :class="sa.status">
                 <div class="subagent__head">
-                  <span class="mcp-dot" :class="subagentDotClass(sa.status)"></span>
+                  <span class="mcp-dot" :class="subagentDotClass(sa.status)" aria-hidden="true"></span>
                   <span class="subagent__desc">{{ sa.description }}</span>
                   <span class="subagent__status">{{ subagentStatusText(sa.status) }}</span>
                   <button

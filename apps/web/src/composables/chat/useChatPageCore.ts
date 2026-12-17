@@ -3850,10 +3850,11 @@ function stepStatusText(status: StepStatus): string {
   return tx("执行中", "running", "executando", "चल रहा है");
 }
 
-/** 子代理状态点：与步骤共用一套语义配色（运行中动效 / 出错红 / 其余灰）。 */
+/** 子代理状态点：与步骤共用一套语义配色（运行中动效 / 出错红 / 取消灰 / 完成绿）。 */
 function subagentDotClass(status: SubagentStatus): string {
   if (status === "running") return "running";
-  if (status === "error" || status === "interrupted") return "error";
+  if (status === "error" || status === "interrupted") return "err";
+  if (status === "cancelled") return "muted";
   return "ok";
 }
 

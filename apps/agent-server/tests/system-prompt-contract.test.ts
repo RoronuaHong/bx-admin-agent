@@ -158,6 +158,21 @@ test("[K] 澄清工具描述含输入→输出示范：问题 + 两个互斥选�
   expect(spec!.description).toContain("<读法二>");
 });
 
+test("[K2] 推理语言同语言契约：思考不以英文展开（verification-plan P2 收窄）", () => {
+  // INTENT_LINE 在 stable 段，对所有角色生效；实测曾把中文请求展开成英文长思考。
+  const { stable } = buildSystemPrompt({ role: "generic", withMemory: false, tooling: TOOLING });
+  expect(stable).toContain("用与用户相同的语言");
+  expect(stable).toContain("不要写成英文");
+  expect(stable).toContain("不要把中文请求展开成英文长文");
+});
+
+test("[K3] 澄清独立性：稳定段显式声明不受长期记忆「少问」偏好左右", () => {
+  // 元推理泄漏：记忆里的「用户偏好少问」曾被误当本轮指令而跳过必要澄清。
+  const { stable } = buildSystemPrompt({ role: "generic", withMemory: false, tooling: TOOLING });
+  expect(stable).toContain("澄清决策（request_clarification）只依据当前请求本身");
+  expect(stable).toContain("不要因为长期记忆里写着「用户偏好少问」就跳过必要的澄清");
+});
+
 test("[L] 客服答复骨架示范：制度类与会话事实类各一个输入→输出，且用占位符", () => {
   const base = getRole("support").basePrompt || "";
   expect(base).toContain("答复骨架");

@@ -21,7 +21,7 @@
     "exceljs": "^4.4.0",
     "hono": "^4.13.16",
     "mammoth": "^1.12.3",
-    "mongodb": "^7.5.0",
+    "mongodb": "^7.9.0",
     "pdfmake": "^0.3.11",
     "pptxgenjs": "^4.0.1",
     "unpdf": "^1.8.1"

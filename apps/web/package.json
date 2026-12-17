@@ -16,7 +16,7 @@
     "@antv/g2": "^5.4.8",
     "@antv/g6": "^5.1.1",
     "@bx/shared": "workspace:*",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "markdown-it": "^14.3.3",
     "highlight.js": "^11.10.0",
     "pinyin-pro": "^3.29.2",

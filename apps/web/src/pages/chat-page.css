@@ -2150,6 +2150,10 @@
   .conv-skeleton {
     animation: none;
   }
+  /* MCP 抽屉里的运行中状态点同样停掉呼吸动效。 */
+  .mcp-dot.running {
+    animation: none;
+  }
 }
 
 /* 窄屏：飞出改为在菜单上方展开，避免右侧越界 */
@@ -3701,9 +3705,14 @@
   border-color: color-mix(in srgb, var(--stop) 32%, var(--line));
 }
 
-/* MCP 抽屉：状态点 err / warn / running（ok 变体已在上方保留）。 */
+/* MCP 抽屉：状态点 err / muted / warn / running（ok 变体已在上方保留）。 */
 .mcp-dot.err {
   background: var(--danger);
+}
+
+/* 取消态显式灰色，避免与成功绿或未执行琥珀混淆。 */
+.mcp-dot.muted {
+  background: var(--muted);
 }
 
 /* 未执行（闸门拒绝 / 跳过 / 未授权 / 等待澄清）：琥珀警示色，区别于失败的红。 */

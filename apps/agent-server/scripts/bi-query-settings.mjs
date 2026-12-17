@@ -26,6 +26,12 @@ export function defaultClickHouseSettings(env = process.env) {
     const n = Number(raw);
     return Number.isFinite(n) && n > 0 ? n : d;
   };
+  // overflow mode 只接受 ClickHouse 认识的两种值；空/大小写异常/乱码一律回落 fail-loud 的 throw，
+  // 避免把无效值拼进 SETTINGS 触发 UNKNOWN_SETTING（历史 Code 115 事故形态）。
+  const mode = (key) => {
+    const raw = String(env[key] ?? "").trim().toLowerCase();
+    return raw === "break" || raw === "throw" ? raw : "throw";
+  };
   return {
     max_execution_time: num("BI_CH_MAX_EXECUTION_TIME", 90),
     max_bytes_before_external_group_by: num("BI_CH_EXT_GROUP_BY_BYTES", 4_000_000_000),
@@ -34,9 +40,9 @@ export function defaultClickHouseSettings(env = process.env) {
     // 默认 'throw'（fail-loud）：静默截断会让计数/金额系统性偏小且零提示，比报错更危险（见 bi-guardrail-findings.test.ts F-P0-3）；
     // 若确需看板友好的静默截断，运维可显式设 BI_CH_RESULT_OVERFLOW_MODE=break 还原旧行为。
     max_result_rows: num("BI_CH_MAX_RESULT_ROWS", 1_000_000),
-    result_overflow_mode: (env["BI_CH_RESULT_OVERFLOW_MODE"] || "throw").toString(),
+    result_overflow_mode: mode("BI_CH_RESULT_OVERFLOW_MODE"),
     // 超 max_execution_time 直接中断（默认 throw，显式写出更稳；根治 R3「假超时」需配合 Metabase 超时对齐，见文档 6.1）。
-    timeout_overflow_mode: (env["BI_CH_TIMEOUT_OVERFLOW_MODE"] || "throw").toString(),
+    timeout_overflow_mode: mode("BI_CH_TIMEOUT_OVERFLOW_MODE"),
     // 查询前基于规划估算执行时间的硬拦：超过则执行前直接拒绝（不先跑再爆），比 fail-open lint 更前一步（文档 6.5.1）。
     // 用 max_estimated_execution_time（ClickHouse 24.x 内建，基于成本估算的执行时间上限，单位秒）；
     // 注意 max_estimated_execution_cost 在 24.2 不存在（会触发 UNKNOWN_SETTING 让整条查询 400 失败），故不用。

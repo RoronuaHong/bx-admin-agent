@@ -19,6 +19,7 @@ import {
   alertAboveFromPrompt,
   fillCountAbove,
   applyScheduledCountFacts,
+  deterministicAlertConclusion,
   formatScheduledCountFacts,
   markerFromCountText,
   parseAlertMarker,
@@ -109,6 +110,7 @@ import { readFileSync } from "node:fs";
 import { fsImportFile } from "./fs-store.js";
 import { loadModelCooldowns, modelCooldownPersistenceEnabled } from "./model-cooldown.js";
 import {
+  cooldownEpochNow,
   dailyQuotaCooldownMs,
   isCoolingDown,
   isDailyQuotaFailure,
@@ -124,7 +126,7 @@ import {
 import { findExhaustedQuotaModels, quotaPreflightEnabled } from "./model-quota.js";
 import { catalogDiscoveryEnabled, recheckModelAvailability } from "./model-catalog.js";
 import { GENERAL_PURPOSE_ID, getSubagentType, listSubagentTypes } from "./subagents.js";
-import { readSkillDocument } from "./skills.js";
+import { listEnabledSkillDirs, readSkillDocument } from "./skills.js";
 
 // 上下文预算以 token 计，并由「模型窗口」推导（不再用与模型无关的固定字符数）。
 const CONTEXT_SAFETY_RATIO = Number(process.env.CONTEXT_SAFETY_RATIO || 0.8);
@@ -188,12 +190,16 @@ const jevOpts = (ctx: LoopContext): JevCallOpts => ({
  */
 export async function restoreModelCooldowns(): Promise<number> {
   if (!modelCooldownPersistenceEnabled()) return 0;
+  // 记录代次：本函数 await 持久层期间若被「重启清空」抢先（clearAllModelCooldowns 递增代次），
+  // 这段快照就是陈旧的，写完等于把刚清掉的旧冷却又灌回来——放弃恢复。
+  const epoch = cooldownEpochNow();
   let entries: Awaited<ReturnType<typeof loadModelCooldowns>>;
   try {
     entries = await loadModelCooldowns();
   } catch {
     return 0;
   }
+  if (cooldownEpochNow() !== epoch) return 0;
   const now = Date.now();
   let restored = 0;
   for (const entry of entries) {
@@ -2238,6 +2244,8 @@ interface LoopContext {
   subagent?: boolean;
   /** 用户原始问题。最后一条 user 消息前面拼了附件时，核验仍以它为准。 */
   userQuestion?: string;
+  /** 已注入系统提示正文的技能目录（对话勾选 / 子代理预加载）：BI 门禁视为模型已可见，无需再 read_skill。 */
+  injectedSkills?: readonly string[];
 }
 
 /** 子代理拒绝的内置工具。 */
@@ -2364,8 +2372,13 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
   // 模型直接翻列表：每个列表工具本轮只放行第一页。代码桥和 count_list_by_time 不走这条。
   const directListSeen = new Set<string>();
   const skillsRead = new Set<string>();
-  // 本轮开始前已经读过的技能。同一轮里模型还没看见技能正文，不能用这次 read_skill 给 BI 放行。
-  let skillsVisible = new Set<string>();
+  // 系统提示已注入的技能正文也等同于「模型已看见」：对话勾选 / 子代理预加载都会走到这里。
+  const enabledSkillDirs = new Set(listEnabledSkillDirs());
+  for (const dir of ctx.injectedSkills || []) {
+    if (enabledSkillDirs.has(dir)) skillsRead.add(dir);
+  }
+  // 本轮开始前已经可见的技能。同一批工具调用里的 read_skill 还没让模型看见正文，不能用它给 BI 放行。
+  let skillsVisible = new Set(skillsRead);
   const callToolFromCode = async (name: string, args: Record<string, unknown>) => {
     const denied = toolCodeDenied(name);
     if (denied) return { ok: false, text: denied };
@@ -2484,7 +2497,8 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
   let publicLookupNudged = false;
   let keepToolsForLookup = false;
   let usedWebSearch = false;
-  let usedOwnBusiness = false;
+  // 是否「真的调用过自有业务工具」只看 ownBusinessExecuted：
+  // 点名但被闸门/作用域拒绝不能算查过（历史 usedOwnBusiness 会误判）。
   let ownBusinessRefused = false;
   let ownBusinessExecuted = false;
   let ownBusinessRetryNudged = false;
@@ -2756,7 +2770,7 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
         webSearchStatus().available &&
         outcome.text.trim() &&
         (defersPublicLookup(outcome.text) ||
-          (usedOwnBusiness && answeredFromWarehouseMiss(outcome.text)))
+          (ownBusinessExecuted && answeredFromWarehouseMiss(outcome.text)))
       ) {
         publicLookupNudged = true;
         keepToolsForLookup = true;
@@ -2948,9 +2962,20 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
       // 流式下发为回答正文，并记为最终答案（覆盖中间轮的过程叙述）。
       // 正文为空（思考类模型有时只写 reasoning）不当成答案。还有轮次就回灌一次，否则留给事后补位。
       if (!outcome.text.trim()) {
+        // 预警且计数已确定：模型只写了 reasoning、正文为空时不必再回灌一次提示
+        // （实测这一轮会空耗数分钟），服务端直接按 count_list_by_time 摘要出结论。
+        const deterministic =
+          ctx.unattendedConclusion === "alert" && !ungrounded
+            ? deterministicAlertConclusion(countReportText, countMarker)
+            : null;
+        if (deterministic) {
+          synthesisText = markSynthesis(deterministic);
+          traceRound();
+          break;
+        }
         if (!blankSynthesisNudged && round + 1 < ctx.maxRounds) {
           blankSynthesisNudged = true;
-          const afterInternalMiss = usedOwnBusiness && !usedWebSearch && webSearchStatus().available;
+          const afterInternalMiss = ownBusinessExecuted && !usedWebSearch && webSearchStatus().available;
           conversation.push({
             role: "user",
             content: afterInternalMiss ? EMPTY_AFTER_INTERNAL_HINT : BLANK_SYNTHESIS_HINT,
@@ -2984,7 +3009,7 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
         !usedWebSearch &&
         webSearchStatus().available &&
         (defersPublicLookup(outcome.text) ||
-          (usedOwnBusiness && answeredFromWarehouseMiss(outcome.text)))
+          (ownBusinessExecuted && answeredFromWarehouseMiss(outcome.text)))
       ) {
         publicLookupNudged = true;
         keepToolsForLookup = true;
@@ -3019,7 +3044,7 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
     // usedWebSearch 表示「本轮真的拿到了公开检索结果」，不是「发起过调用」：
     // 失败 / 零命中（ok:false）/ 被熔断跳过都不能算「已经检索过」，否则下面几处纠偏闸门会被错误跳过。
     // 置位在两条执行路径的成功分支里（见本函数下方的串行 / 并发记账处）。
-    if (calls.some((call) => call.name.startsWith("mcp__bi__"))) usedOwnBusiness = true;
+    // 不再按「本轮点名 BI」记账：ownBusinessExecuted 只在真正调到 MCP 后由两条执行路径置位。
     skillsVisible = new Set(skillsRead);
     let index = 0;
 
@@ -3131,11 +3156,10 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
           : null;
       if (sendRefusal) return { ok: false, rawText: sendRefusal, executed: false };
       const result = await callMcpTool(c.name, mcpArgs(c.name, c.argsJson), ctx.signal);
+      // 真正调到 MCP 就算执行过（即便上游报错），否则失败会被当成「没查过」而触发错误重试/检索。
+      if (c.name.startsWith("mcp__bi__")) ownBusinessExecuted = true;
       if (result.isError) releaseDirectListCall(c.name, c.argsJson, directListSeen);
-      else {
-        rememberDirectListPage(c.name, c.argsJson, result.text, directListSeen);
-        if (c.name.startsWith("mcp__bi__")) ownBusinessExecuted = true;
-      }
+      else rememberDirectListPage(c.name, c.argsJson, result.text, directListSeen);
       return {
         ok: !result.isError,
         rawText: (result.isError ? friendlySendFailure(c.name, result.text) : result.text) + (nameHint ? "\n\n" + nameHint : ""),
@@ -3752,7 +3776,7 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
           const lookupStillOpen =
             !usedWebSearch &&
             webSearchStatus().available &&
-            (usedOwnBusiness || defersPublicLookup(question) || answeredFromWarehouseMiss(question));
+            (ownBusinessExecuted || defersPublicLookup(question) || answeredFromWarehouseMiss(question));
           if (lookupStillOpen) {
             rawText = PUBLIC_LOOKUP_HINT;
             console.log("[chat:source] 澄清会把来源留给用户，已改为先做公开检索");
@@ -3806,11 +3830,9 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
             const result = await callMcpTool(call.name, mcpArgs(call.name, call.argsJson), ctx.signal);
             ok = !result.isError;
             rawText = (result.isError ? friendlySendFailure(call.name, result.text) : result.text) + (nameHint ? "\n\n" + nameHint : "");
+            if (call.name.startsWith("mcp__bi__")) ownBusinessExecuted = true;
             if (result.isError) releaseDirectListCall(call.name, call.argsJson, directListSeen);
-            else {
-              rememberDirectListPage(call.name, call.argsJson, result.text, directListSeen);
-              if (call.name.startsWith("mcp__bi__")) ownBusinessExecuted = true;
-            }
+            else rememberDirectListPage(call.name, call.argsJson, result.text, directListSeen);
           }
         }
       }
@@ -3940,6 +3962,20 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
       integrateHinted = true;
       console.log("[chat:integrate] 工具结果已回灌，下一轮先按已有结果整合");
     }
+    // 同批 read_skill 后 BI 调用被拦是刻意设计（模型还没看见正文）；但不要等模型自己放弃收尾才纠偏，
+    // 这里在工具结果已回灌后主动要求下一次工具轮重试，避免把“未执行”误答成“没取到”。
+    if (
+      !ownBusinessRetryNudged &&
+      ownBusinessRefused &&
+      !ownBusinessExecuted &&
+      skillsRead.has(OWN_BUSINESS_SKILL) &&
+      !nextIsSynthesis &&
+      round + 1 < ctx.maxRounds
+    ) {
+      ownBusinessRetryNudged = true;
+      conversation.push({ role: "user", content: RETRY_OWN_BUSINESS_HINT });
+      console.log("[chat:source] 技能闸同批拦截后已主动要求下一轮重试取数");
+    }
     clearedToolResults += governed.cleared;
     offloadedToolResults += governed.offloaded;
     // 重复调用预算（P1-2）：按「本轮该工具次数 + 整轮占比」两个维度给一次提示。
@@ -3993,7 +4029,14 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
   // **返回当前最佳结果并说明未完成**，而不是丢弃。
   const abortedRun = ctx.signal?.aborted === true;
   const worthWrapUp = Boolean(wrapNarration.trim() || wrapEvidence.length);
-  const shouldWrapUp = !synthesisText && worthWrapUp && (!failure || (abortedRun && wrapEvidence.length > 0));
+  const deterministicAlert =
+    ctx.unattendedConclusion === "alert" && !ungrounded
+      ? deterministicAlertConclusion(countReportText, countMarker)
+      : null;
+  // 计数已确定时不再打补位收尾调用：模型空正文不该让已取到的确定性数字白扔，
+  // 也省掉一次长耗时模型调用（实测这一段会把预警拖到 7 分钟）。
+  const shouldWrapUp =
+    !synthesisText && !deterministicAlert && worthWrapUp && (!failure || (abortedRun && wrapEvidence.length > 0));
   if (shouldWrapUp) {
     console.log(
       abortedRun
@@ -4017,6 +4060,8 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
       spentTokens += estimateTokens(wrapped);
     }
   }
+  // 轮次预算耗尽但没有综合轮、且计数已确定：服务端结论兜底，不落通用兜底句。
+  if (!synthesisText && deterministicAlert) synthesisText = markSynthesis(deterministicAlert);
 
   // 同工具重复峰值（P2-2 效率维度）：整个循环里单一工具被调用的最大次数。
   // 单工具 24 次换参数探查正是 2026-10-14 事故的形态——它逃过了「参数全等」的跨轮提示。
@@ -4335,6 +4380,8 @@ async function* runSubagent(
     maxRounds,
     namespace: ctx.namespace,
     ownerKey: ctx.ownerKey,
+    // 子代理的实际注入源是类型声明的 skills，不继承父对话勾选；门禁按这份判断技能正文是否可见。
+    injectedSkills: spec.skills || [],
     signal: controller.signal,
   };
 
@@ -4548,6 +4595,11 @@ export async function* chatStream(
     maxRounds?: number;
     /** 无人值守运行（定时任务）：最后一轮摘掉工具，强制模型收尾写结论（交互式不传，行为不变）。 */
     forceWrapUp?: boolean;
+    /**
+     * 显式「重启」触发的那一期：冷却已在重启入口清空，这里不再按开场额度预检把模型重新冷却，
+     * 让候选链亲自探测每个模型——否则点了重启仍照旧名单跳过，等于没重新检查。
+     */
+    recheckModels?: boolean;
     /** 任务级附加指引：拼进系统提示的**动态后缀**（不进用户可见历史、不污染稳定前缀）。 */
     taskGuide?: string;
     /** 本轮不注入的内置工具名（如预警任务摘掉 render_chart / export_data）。 */
@@ -4802,7 +4854,9 @@ export async function* chatStream(
   // 「每日配额型」冷却到 UTC 日切——复用既有冷却表，于是无人值守的跳过、交互式的队尾下沉、
   // 状态码上报全部沿现有链路生效，不新开机制。只认自动模式：用户点名的模型照旧先试
   // （点名就要先用它），撞了 429 再走既有冷却。best-effort：查过就当没查，绝不影响候选链。
-  if (!explicitModel && quotaPreflightEnabled()) {
+  // 显式重启的那一期跳过：重启入口刚清完冷却并刷新过额度缓存，这里再按预检名单冷却一遍，
+  // 就还是跳过同一批模型——重启必须亲自探测，才叫「重新检查模型」。
+  if (!explicitModel && quotaPreflightEnabled() && !opts.recheckModels) {
     try {
       const exhausted = await findExhaustedQuotaModels(allModels);
       if (exhausted.size) {
@@ -4891,7 +4945,10 @@ export async function* chatStream(
   let dailyQuotaHit = false;
   for (let recheckPass = 0; recheckPass < 2; recheckPass += 1) {
     if (recheckPass > 0) {
-      const recheck = await recheckModelAvailability(allModels, signal);
+      // 重启的那一期即使所有已知 key 都判耗尽也要拉一次目录——「重新检查」不能早退成空跑。
+      const recheck = await recheckModelAvailability(allModels, signal, {
+        forceCatalogDiscovery: opts.recheckModels === true,
+      });
       const retryIds = new Set([...recheck.added, ...recheck.recovered]);
       // 重检结果同样要走免费优先排序：recheck.models 是注册表原始顺序（付费在前），
       // 直接 filter 会把刚「恢复」的付费模型排到免费模型前面——与首轮口径不一致。
@@ -5005,6 +5062,8 @@ export async function* chatStream(
           ...(opts.scheduleStatusLine ? { scheduleStatusLine: opts.scheduleStatusLine } : {}),
           namespace: conversation?.agentId || "generic",
           forceToolCall: roleForceToolCall,
+          // 对话勾选的技能全文已注入系统提示，BI 门禁不必再要求模型显式 read_skill。
+          injectedSkills: conversation?.skillsEnabled || [],
           enforceGrounding,
           groundingWebOnly,
           ownerKey: opts.ownerKey,
@@ -5046,8 +5105,10 @@ export async function* chatStream(
     groundingRetries = loop.groundingRetries || 0;
     groundingVerifications = loop.groundingVerifications || 0;
     ungrounded = loop.ungrounded || false;
-    countMarker = loop.countMarker ?? null;
-    countReportText = loop.countReportText || "";
+    // 换候选时不能把已取到的计数事实清空：一个空正文的成功候选会把上一候选的完整计数
+    // 覆盖成 ""，出站就只能落「工具已经返回结果，但没有写出结论」。新候选真取到了才覆盖。
+    if (loop.countMarker) countMarker = loop.countMarker;
+    if (loop.countReportText) countReportText = loop.countReportText;
     // 跨候选**累加**：切换模型时前一个候选已真实消耗的 token 不能丢。
     // 原实现是赋值，切一次就丢一份，配额只计入最后一个候选的量——
     // 配额是成本护栏，少扣是方向性错误（实测 modelFallbacks 可达 3，实际花费可能是计入值的 2-4 倍）。
@@ -5228,8 +5289,14 @@ export async function* chatStream(
   const concluded =
     buildUnattendedConclusion({ ungrounded, conclusion: opts.unattendedConclusion, text: withFacts }) ||
     (ungrounded ? UNGROUNDED_REPLY : "");
-  // 工具已返回但正文仍空：不要落成「生成未产出内容」。这句话不是协议结论，调度侧会记失败。
-  const withGap = concluded.trim() || (toolCalls > 0 ? CONCLUSION_GAP_AFTER_TOOLS : CONCLUSION_GAP);
+  // 预警计数已确定时，服务端结论优先于通用兜底句；覆盖看门狗竞态（终稿 text 事件被丢弃）
+  // 与「模型只写 reasoning、正文为空」两种实测形态。没有可核对事实时仍走下面的诚实兜底。
+  const forcedAlert =
+    !ungrounded && opts.unattendedConclusion === "alert"
+      ? deterministicAlertConclusion(countReportText, countMarker)
+      : null;
+  const withGap =
+    concluded.trim() || forcedAlert || (toolCalls > 0 ? CONCLUSION_GAP_AFTER_TOOLS : CONCLUSION_GAP);
   // 先去掉工具清单，再附定时状态。状态行也是「- …」，附在清单后面会被当成同一张表删掉。
   const statusLine = opts.scheduleStatus
     ? finishedScheduleStatusSentence(opts.scheduleStatus, withGap)

@@ -25,12 +25,14 @@ overrides:
   "@fast-csv/parse": ^4.3.6
   # 本轮审计新增的传递依赖补丁。
   body-parser: ^2.4.0
+  cross-spawn: ^7.1.1
   fast-uri: ^3.1.9
   image-size: ^2.0.4
   ip-address: ^10.7.4
   qs: ^6.16.1
   source-map-js: ^1.2.2
   tinypool: ^2.1.2
+  unzipper: ^0.12.5
   undici: ^6.29.1
   vite: ^7.3.8
   zod: ^4.6.6
