@@ -21,6 +21,11 @@
 - **2026-12-17 A2a 提交状态核实（同上）**：`git show HEAD` 确认 `UNQUOTED_STRING_LITERAL` 判据与 `[S]` 用例已在仓库中，不是「仅工作区待提交」；审计文档 §6.4/§6.5 与 OPEN_ITEMS §2 同步销项。
 - **2026-12-17 可验证断言回写（同上）**：`export_data` 8→9 种（补 `pptx`，2026-11-24 已落地）、`sql-lint.test.ts` 13/25→27 例、源码脚本体量 78/17/42→80/26/46、`artifact-delivery-plan.md` 工具清单补 `record_watched_movies` 并把 `pptx` 从缺口移除、`bi-metabase-todo.md` BI 凭据状态改为「已填但本环境超时」；「唯一缺口」两处收窄措辞。
 - **2026-12-17 低风险落地项**：① `.env` 的 `toolNotes` 补 `get_metric_definitions` 注记；② 新增 `[K2]` 推理同语言 / `[K3]` 澄清独立性契约测试（`tests/system-prompt-contract.test.ts`）；③ `tests/risk-hard-deny.test.ts` 补工具作用域 2 条（原生 SQL 硬拒 + 会话只读授权）。验证：两文件 26/26 绿、server `tsc --noEmit` 通过。未改运行时逻辑、未提交。
+- **2026-12-17 前端 usage 可观测字段接入**：后端 usage 事件已发 ~20 字段，前端 `chat-stream.ts` 原先只映射 8 个、其余全丢。现三处 usage 类型同步扩展 + 全字段映射，`usageText` 按非零展示执行统计与韧性/接地维度。新增 `tests/chat-stream-usage.test.ts`（3 条：全字段透传 / 未发字段不臆造 / lastSeq 更新）。验证：web 14 文件 97 测试全绿、workspace type-check 0。未提交。
+- **2026-12-17 定时任务事件唤醒按钮（前后端断链补齐）**：后端 `/chat/schedules/:id/wake` 端点早就在（用户触发必推本期结果），前端只有「立即执行」、无唤醒入口。现新增 `wakeChatSchedule`（走专用 `/wake`）、composable `wakeTask` / `wakeTaskFromUser`（prompt 收原因、取消不触发）、任务卡片四语「事件唤醒」按钮；两个 api mock 的导出列表同步补 `wakeChatSchedule`。新增 `tests/wake-schedule-api.test.ts`（3 条：端点路径+reason / 空 body 走缺省 / id 编码）。验证：web 15 文件 100 测试全绿、workspace type-check 0。未提交。
+- **2026-12-17 非 BI 缺口清理**：① 子代理定义热重载：`invalidateSubagentCache()` 原本只有测试调用、无 HTTP 端点，现加 `POST /subagents/reload`（走 `/chat/*` 之外的路径以继承管理令牌+限流）+ 前端 `reloadSubagents()` + 管理令牌测试（401/200）；② `docs/knowledge/运维/部署规范.md` 原是错挂的其它项目模板（Next.js / docker-compose / 8001），已按本仓库实际（PM2 `ecosystem.dev.config.cjs`、Vite 5173、agent-server 8787、手动 delete+start 重启）重写；未凭空造无人使用的 `ecosystem.config.cjs`。子代理确认卡转发（SUBAGENT_ALLOW_WRITE）属安全设计取舍——现状「拒绝并提示主对话发起」优于放开后 120s 挂起，保持不动。全量验证：server 155 文件/1101 测试、web 15 文件/100 测试、type-check 0，全绿。未提交。
+- **2026-12-17 count_list_by_time 假卡死修复**：用户观察该工具 step 长期显示"执行中"。根因：服务端翻页无总时长上限（250 页 × 每页 MCP 60s 超时），且 tool_call→tool_result 之间无进度事件、前端 step 状态机显示死寂；并未发现真正死锁。**服务端**：`CountListRequest` 加 `deadlineAt`（绝对时间戳，重试共享），`countPagedList` 循环顶+取页后检查、超时返回 `complete:false`+原因（保留已扫页统计但 `formatCountReport` 隐去数字，不会被当真），`countListWithRetries` 超时不重试；builtins 从 `LIST_COUNT_DEADLINE_MS`(env, 默认 120s) 或模型可选 `deadlineMs`(钳制 5s..10min) 算 deadline。**前端**：`ToolStep` 加 `startedAt`，running 步骤复用现有每秒 `nowClock` 显示"执行中 · Ns/MmSs"；未加新定时器、未改协议/核心循环。契约测试字段数 41→43 三处同步。验证：server 155/1103、web 15/101、type-check 0，全绿。未提交。
+- **2026-12-17 剩余项全量扫描（仅登记，未改代码）**：复核 §0 全部 9 条 2026-12-17 完成项，均能在代码/测试找到支撑，**无「标完成但没落地」**。新发现 6 条低风险残留已登记到 §6 / §7：① `bubbleContext` 41→43 键数在 3 份 phase2 文档 + README 的残留；② 后端 9 个可观测端点前端只接了 trace/runs；③ 无人值守写端到端测试缺口；④ `bi-metabase-todo.md:136` toolNotes 状态仍写待补（`:138` 已完成）；⑤ 2 份文档仍称「无 `request_clarification`」；⑥ `verification-plan` 仍建议增强 prompt。另 12 条运行时/架构项（S-7 并发、per-run allowlist、SQL 语法校验、沙箱、限流、目标约束层、队列原子端点、C16/C17、子代理确认卡、多实例双 tick、Cron DST、决策点护栏）评估为高风险，维持原挂账不动。
 
 ## 1. BI / 数据正确性
 
@@ -112,6 +117,10 @@
 | `MULTI_AGENT_ARCHITECTURE` 整体废止条目 | ✅ 2026-12-17 清理 | §6 加整体废止说明，6 条 Worker/Supervisor/Trace 条目改为 `[x] 已废止（未落地）`，仅作历史留档 | `docs/agent/MULTI_AGENT_ARCHITECTURE.md:233,240-245` |
 | `ANALYTICS_CATALOG_*.md` 失效 | ✅ 2026-12-17 清理 | 索引行改为「已移除」并删掉失效的 `catalog-digest` 刷新命令与 `catalog-inferred.json` 生成说明，标「勿照抄」 | `docs/agent/README.md:30-31` |
 | ~~`AGENT_CHARTER` 结构差异清单回喂~~ | ✅ 2026-12-17 复核 | 方案 C 已于 2026-08-26 落地（`fieldDiff={pcMissing,dataExtra}` 回喂 + 字段差异裁决）；原缺口所指 workflow 编排层已随 harness 化移除，该路线不再适用 | `docs/agent/AGENT_CHARTER.md:247-250,346,417` |
+| ~~`bubbleContext` 键数 41→43 残留~~ | ✅ 2026-12-17 | 历史设计快照的 41 键保留原值，在 plan:404 / design:33,87 加「现行 43 键」注记 | `docs/superpowers/plans/2026-11-19-chat-page-phase2-implementation-plan.md:404`；`docs/superpowers/specs/2026-11-18-chat-page-phase2-design.md:33,87` |
+| ~~`toolNotes` 状态残留~~ | ✅ 2026-12-17 | `bi-metabase-todo.md:136` 改为「已闭环」，与 `:138` 及 `.env` 一致 | `docs/bi-metabase-todo.md:136-138` |
+| ~~「无 `request_clarification`」过期表述~~ | ✅ 2026-12-17 | 4 处过期表述改为「已落地（2026-11）+ 历史结论保留」 | `docs/write-op-safety-plan.md:455`；`docs/deep-agents-plan.md:264,283,363` |
+| ~~`verification-plan` 过期建议~~ | ✅ 2026-12-17 | 三条建议改为「K2/K3/E2E 已到位，只剩真机触发率」，不再建议改 prompt | `docs/verification-plan-20261019.md:171-178` |
 
 ## 7. 其它测试与护栏
 
@@ -124,6 +133,8 @@
 | 通道按 owner 归属暂缓 | ⏸ | 等登录体系上线后一起做 | `docs/agent/DEEP_AGENT_FULLCHAIN_AUDIT_2026-10-18.md:286` |
 | Prompt 缓存精细化等 P2 项 | 🟡 | 时钟取整 / 固定工具集 / 消息段断点；写操作幂等键与执行结果审计、补跑上限 | `docs/agent/DEEP_AGENT_FULLCHAIN_AUDIT_2026-10-18.md:319` |
 | 网关 / 网关型外部依赖 | 🟡 | 本地文档检索 ❌ 未做；P3 闲聊兜底 / 写参数动态语言 / 操作说明补全 | `docs/agent/ENTERPRISE_ROADMAP.md:38,136` |
+| ~~后端可观测端点前端未接~~ | ✅ 2026-12-17 封装补齐 | 前端 `api.ts` 已补 9 个封装（spans/metrics/eval runs+summary/anomalies/autonomy/provenance/output-schema/cost/audit）+ 契约测试 `tests/observability-api.test.ts`；是否上 UI 仍属产品决策，不影响封装闭环 | `apps/web/src/api.ts`；`apps/web/tests/observability-api.test.ts` |
+| 无人值守写端到端测试缺口（2026-12-17 评估） | ⚪ 保持现状 | 现有 `unattended-confirm-gate.test.ts:54-68` 已锁核心安全语义（需确认的写被拒、不弹卡不执行）；补「只读工具能执行」的正向用例需重构共享 mock server 的响应调度，属测试基建改动、不划算，故不做 | `apps/agent-server/tests/unattended-confirm-gate.test.ts:54-68` |
 
 ## 8. 推进顺序建议
 

@@ -401,7 +401,7 @@ refactor(web): split chat settings scroll and reasoning composables
 | composable 无动态 import，保持单 chunk | ✅ 对齐 |
 | 卸载清理 composable 自清原始定时器 | ✅ 对齐（4 具名定时器 + 删除组 flushPendingDelete） |
 | 测试覆盖响应式契约 | 🟡→✅ 已修：新增「注入引用连通」测试——composable 写 `settingsError`/`syncConvLocal` 同步到外部 ref，防传 `.value` 快照回归 |
-| provide 41 键 `satisfies` + 长度断言 | 🟡→✅ 已修：41 键基线已固化（见 §7.3 / §7.1，T4 `dab6470` 已提交）；保留"拆 SCC 时不夹带"的历史注记 |
+| provide 41 键 `satisfies` + 长度断言 | 🟡→✅ 已修：41 键基线已固化（见 §7.3 / §7.1，T4 `dab6470` 已提交）；保留"拆 SCC 时不夹带"的历史注记（**2026-12-17 注**：计数假卡死修复新增 `stepElapsedText` / `nowClock`，现行 43 键，见 `useChatPageCore.ts` 的 DEV 断言；本行 41 是 T4 当时的历史值） |
 | 注释与实例级约定一致 | 🟡→✅ 已修：`useChatReasoningUI.ts` 的 `thinkStarts` 注释原误写「模块级 Map」，实为实例级，已更正 |
 
 **结论**：T0/T1/T2 实现与阶段1 前端工程最佳实践对齐；审查发现的 2 处可修偏离（注释、测试引用契约）已修复并提交，T2 拆分后 web 测试 33 例全绿。provide 断断言留 T4 专项处理。T3 沿用同一套约定（显式 interface + `satisfies`、引用注入、实例级状态、单 chunk），开工前已补 9 个特征测试（web 42/42）。

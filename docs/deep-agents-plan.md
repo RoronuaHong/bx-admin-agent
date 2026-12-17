@@ -261,7 +261,7 @@ chatStream
 | Fetch rules | Cursor | `read_skill` + `skills/` ✅ | 保持 | — |
 | Browser | Cursor | ❌ 缺失 | 新增 `browser`（opt-in） | P2 |
 | Image generation | Cursor | ❌ 缺失 | 新增 `image_gen`（opt-in） | P2 |
-| Ask questions | Cursor | ❌（澄清工具不在内置清单，全仓源码无定义） | **先核实现状**，按需补 `request_clarification` | P0 |
+| Ask questions | Cursor | ✅ 已落地（2026-11）：`request_clarification` 在 `builtins.ts`，经 `confirm.ts` 等待/应答通道 + 前端选项卡 | 本行「❌ 无定义」是 2026-09-20 的历史核实结论；按需补的目标已达成 | — |
 | Checkpoints | Cursor | ❌ 缺失 | 新增工作区快照 `fs_snapshot` / `fs_restore` | P1 |
 | Subagents（预置类型） | Cursor | `task` ✅ 通用型 | 补专用型（同 `bi-explorer`） | P1 |
 | Skills | Cursor | `read_skill` + skills 目录 + 勾选全量注入 ✅ | 保持 | — |
@@ -280,8 +280,8 @@ chatStream
 
 **B. 交互与体验（P0/P1）**
 
-- `request_clarification`（对齐 Cursor Ask questions）：**现状已核实**（2026-09-20）——全仓无该工具定义（`builtins.ts` 与各 MCP 适配器均无），澄清当前**完全靠纯文本反问**：`system-prompt.ts` 的 `TOOLING_RULES` 第 3 条明确「为补全必填参数而追问是允许的」，`BASE_PROMPT` 第 1 条要求先写明对请求的理解。即**「反问」能力在，但无结构化选项**（模型只能写一段问题，用户以自由文本回答）。
-  - 目标：补 `request_clarification` 工具 `{question, options[]}` + NDJSON 事件 `clarification_required` + 前端选项卡（复用确认门 `confirm.ts` 的等待/应答通道），把澄清从「散文追问」升级为「结构化多选」；纯文本追问作为无固定选项时的降级路径保留。
+- `request_clarification`（对齐 Cursor Ask questions）：✅ **已落地**（2026-11）——`builtins.ts` 已定义该工具 `{question, options[]}` + NDJSON 事件 `clarification_required` + 前端选项卡（复用确认门 `confirm.ts` 的等待/应答通道），澄清已从「散文追问」升级为「结构化多选」；纯文本追问作为无固定选项时的降级路径保留。验证见 `tests/clarification-flow.test.ts`（本地链路与契约已锁，只剩真实模型触发率待验证）。
+  - （2026-09-20 历史核实：当时全仓无该工具定义、澄清完全靠纯文本反问——此结论已过时，保留仅作演进记录。）
 - `Checkpoints`（工作区快照）：`fs_write` 前对工作区打快照（`.data/fs/<convId>/.snapshots/`），提供 `fs_snapshot` / `fs_restore` 与 HTTP 端点；对齐 Cursor「重大变更前自动快照 + 一键回滚」，独立于 Git。
 - **验收**：澄清选项可回填并驱动后续轮次；快照创建 → 改文件 → 回滚后内容与快照一致。
 
@@ -360,7 +360,7 @@ chatStream
 | `fs_edit` 是防御性替换 | `fs-store.ts` `fsEdit`：命中 0 次报错、>1 次报「需要唯一」 |
 | 无 glob / grep / snapshot | `fs-store.ts` 导出仅有 `fsWrite` / `fsRead` / `fsEdit` / `fsList` / `fsRemoveConversation` / `offloadToolResult` |
 | 无 execute / browser / image_gen / web_search / http_request / fetch_url | 全仓无这些工具定义（`builtins.ts` + 各 MCP 适配器） |
-| 无结构化澄清工具 | 全仓 grep `clarif` / `ask_question` / `request_question` = **0**；澄清靠 `TOOLING_RULES` 第 3 条纯文本追问 |
+| ~~无结构化澄清工具~~ ✅ 已落地（2026-11） | 当时 grep `clarif` / `ask_question` / `request_question` = 0；现 `request_clarification` 在 `builtins.ts`、`clarification_required` 事件与前端选项卡齐备，本行是 2026-09-20 历史结论 |
 | ~~`task` 无 `subagent_type`（2026-09-20 核对结论）~~ ✅ 已落地（2026-11-26） | 当时 `builtins.ts` 的 `task` 参数只有 `description` / `servers`；现已新增可选 `subagent_type` / `label`，类型定义由 `subagents.ts` 加载，父代理只消费 `name + description` 索引。详见 [SUBAGENTS_DESIGN.md](./agent/SUBAGENTS_DESIGN.md) |
 | 业务工具已外置为 MCP（§11.0 判断成立） | `yapi-mcp.mjs` 的 `TOOLS` 含 `call_api` / `search_apis` / `get_api_desc` / `list_projects` / `list_categories`；`bi` → `metabase-mcp.mjs` |
 | backend 不可替换 | `fs-store.ts` 顶部 `FS_ROOT = resolve(__dirname, "..", ".data", "fs")` 硬编码 |

@@ -30,7 +30,7 @@
 
 - `ChatPage.vue` 根层保留 `defineProps`、`useRouter`、`import type { ScheduleDto }`；顶层同名解构原为 653，T5 后 654，C10 后 655，C11 后 656，C12 后 657，C13 后 658。
 - `App.vue:31` 的 `<RouterView :key="$route.path" />` 继续负责重挂载。
-- `provide(bubbleContextKey, {…})` 41 键继续在同步 setup 调用链里组装。
+- `provide(bubbleContextKey, {…})` 41 键继续在同步 setup 调用链里组装。（2026-12-17 注：计数假卡死修复后现行 43 键，本行 41 是当时设计基线。）
 - `pageUnmounted` / `unmountTimers` / `deferOnPage()` 与 4 个具名定时器继续统一清理。
 - `states: reactive(Map)`、`persistedCount`、`seq`、各缓存是每页实例，不模块单例化。
 - `@bx/web` 产物仍只有一份 `ChatPage-*.js` / `ChatPage-*.css`，composables 不做动态 import。
@@ -84,7 +84,7 @@ useChatPageCore.ts（协调层）
 | `agentProps` / `defineProps` | `ChatPage.vue:6`、`useChatPageCore.ts:137–140` | SFC 宏不能进 `.ts`；只经 `Readonly<{agentId?,agentLabel?}>` 传入 |
 | `router` / `useRouter()` | `ChatPage.vue:7`、`useChatPageCore.ts:138` | core 不解构成普通值；深链 `?conv=` 与 agent 切换依赖它 |
 | `RouterView :key="$route.path"` | `App.vue:31` | 重挂载语义不变 |
-| `provide(bubbleContextKey, {…})` | `useChatPageCore.ts:5569–5611` | 41 键逐项保留；加 `satisfies BubbleContext` + `Object.keys().length === 41` |
+| `provide(bubbleContextKey, {…})` | `useChatPageCore.ts:5569–5611` | 41 键逐项保留；加 `satisfies BubbleContext` + `Object.keys().length === 41`（2026-12-17 注：现行已 43 键，本表是 T4 设计基线；行号亦已漂移，以符号名为准） |
 | `pageUnmounted` / `unmountTimers` / `deferOnPage()` | `useChatPageCore.ts:4038–4048`、`:5533–5536` | 统一登记与兜底，不随 composable 拆散 |
 | 全局键鼠监听 | 注册 `:5392–5421`，移除 `:5504–5521` | `onTaskFormEsc` capture、`onCtxDismiss` scroll/resize capture 的优先级不变 |
 | `document.title` / theme / body overflow | `:1374–1380`、`:5432`、`:1582–1597` | 保持 setup 同步调用链 |

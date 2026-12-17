@@ -452,7 +452,7 @@ export function listAuditEvents(filter): Promise<AuditEvent[]>;
 - **不要提议调用工具清单里没有的工具**；不确定先检索确认它存在，不要凭"这类产品通常有"编造工具名。
 - 保持"回复中不出现工具名"的既有规则。
 
-> 注：本仓库当前**没有**结构化的澄清工具（`src/builtins.ts` 只有 `fs_*` / `write_todos` / `task` / `read_skill` / `search_tools`），所以"补参数"只能靠文本追问。若将来引入澄清工具，上面的规则应改为"用澄清工具收参数、用确认卡收许可"。
+> 注：本仓库**当时没有**结构化澄清工具（2026-09 结论，那时的 `src/builtins.ts` 只有 `fs_*` / `write_todos` / `task` / `read_skill` / `search_tools`），所以"补参数"只能靠文本追问。**2026-12-17 更正**：`request_clarification` 结构化工具现已落地（`builtins.ts` + `clarification_required` 事件 + 前端选项卡，见 `tests/clarification-flow.test.ts`），上面的规则现应按「**用澄清工具收参数、用确认卡收许可**」执行；纯文本追问作为无固定选项时的降级路径保留。
 
 ### 5.8 环境变量与配置
 
