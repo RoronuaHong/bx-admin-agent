@@ -91,7 +91,7 @@ agent-server 自带的本机能力，经 `execBuiltin` 分发（另含两个内�
 - **可视化与成稿**：`render_chart`（浏览器本地 AntV 渲染，数据不出本机）/ `export_data`（叙述 + 图表 + 表格 → html/pdf/docx/csv 文件）
 - **定时任务**：`list_schedules` / `manage_schedule`（复用 `schedules.ts` 底座）
 - **本机执行**：`run_command` / `run_script`（对应 chat.ts 注释里的 exec 概念）
-- **图像**：`image_gen`（OpenAI 兼容 `/images/generations`，需 `IMAGE_GEN_*`，未配置如实报错不静默跳过）
+- **图像**：`image_gen`（OpenAI 兼容 `/images/generations`，配 `IMAGE_GEN_*` 启用；当前用智谱 `cogview-3-flash`，未配置如实报错不静默跳过；URL 结果过 SSRF 闸门 + `redirect:"error"`，按魔数落盘真实图片格式）。`IMAGE_GEN_WATERMARK=false`（默认）请求关闭水印，需账号在智谱控制台签署免责声明，否则服务端静默忽略、水印照加。
 - **交互**：`request_clarification`（澄清门）
 - **技能**：`read_skill`（按需读取 SKILL.md）
 - **内部路由**：`task`（子 Agent 委派）/ `search_tools`（工具按需检索入口，deferred 模式下唯一可见入口）

@@ -6,7 +6,7 @@
 // ⚠️ 只在文档形状上实现，未对真实机器人做过端到端实测（本机没有有效 webhook）。
 //    因此对外提供「测试发送」端点：配完通道先自己发一条，别等任务到点才发现配错。
 import { createHmac } from "node:crypto";
-import type { NotifyChannel } from "./channels.js";
+import { hostAllowed, hostOf, type NotifyChannel } from "./channels.js";
 import {
   alertNextRunAt,
   decideAlertDelivery,
@@ -660,6 +660,12 @@ export async function sendToChannel(
         ? wecomRequest(channel, title, body, links)
         : dingtalkRequest(channel, title, body, links, timestamp);
 
+  // 出站前按**当前**白名单复核：通道文件可能被带外改动/旧版本写入过宽域名，
+  // 只在 upsert 时校验不足以挡住投递时刻的 SSRF / 数据外发。
+  const host = hostOf(request.url);
+  if (!host || !hostAllowed(host)) {
+    throw new Error(`通知目标域名不在允许列表：${host || request.url}`);
+  }
   const rawBody = Buffer.from(JSON.stringify(request.payload), "utf8");
   const res = await doFetch(request.url, {
     method: "POST",

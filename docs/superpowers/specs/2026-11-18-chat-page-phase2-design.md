@@ -1,7 +1,7 @@
 # ChatPage.vue 阶段 2 拆分设计（P1-1 第二阶段）
 
 - 日期：2026-11-18
-- 状态：设计已审阅；**阶段 2 执行中**——C0/T0–T5、T6 C10–C13、T7 C14/C15 已提交；C16 前置方案见实施计划 §10.8，C17–C26 见 §10.2/§10.9（进度以实施计划为准）
+- 状态（2026-12-18 对齐）：设计已审阅；**阶段 2 部分完成**——C0/T0–T5、T6 C10–C13、T7 C14/C15 已提交；**C16/C17 CSS 下沉、队列删除/重排原子端点等剩余项仍未做**（见 `docs/OPEN_ITEMS.md` §5）；C16 前置方案见实施计划 §10.8，C17–C26 见 §10.2/§10.9（进度以实施计划为准）
 - 对应阶段 1：`docs/superpowers/specs/2026-11-17-chat-page-refactor-design.md`、`docs/superpowers/plans/2026-11-17-chat-page-core-extraction-plan.md`
 - 细化实施计划：`docs/superpowers/plans/2026-11-19-chat-page-phase2-implementation-plan.md`
 - 基线提交：`5e962ca refactor(web): extract ChatPage core and harden frontend`

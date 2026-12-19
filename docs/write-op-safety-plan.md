@@ -503,7 +503,7 @@ export function listAuditEvents(filter): Promise<AuditEvent[]>;
 - [x] 参数含 `PRAGMA` / `SELECT ... INTO OUTFILE` / `EXPLAIN ANALYZE` 的调用不再被自动批准
 - [x] 前端 grep 不到 `isReadOnlyQuery` 与自动批准路径
 - [x] `bi` 的 8 个只读工具**不弹卡**（无体验回归）；`run_native_query` 弹卡
-- [x] 未声明注解 / 查不到的工具：默认弹确认卡（`MCP_UNKNOWN_TOOLS=deny` 时直接拒绝）
+- [x] 未声明注解 / 查不到的工具：默认弹确认卡（`MCP_UNKNOWN_TOOLS=deny` 时直接拒绝）（2026-12-18 注：外部 MCP + `fullAccess=true` 时该确认卡被跳过，属产品行为决策不修，见 `SECURITY.md` §16 A2；生产按 §14 设 `deny` 并关闭 `fullAccess`）
 - [x] 伪造 / 跨会话复用 ticket 无法批准（`/chat/confirm` 返回 403 且记审计）
 - [x] 子代理碰到**需用户确认**的操作：**立即**返回明确错误（不再等 120s）；免确认的工作区写可正常执行（§9.7）
 - [x] 确认卡显示 工具名 / 服务器 / 级别 / 原因 / 关键参数摘要；敏感键已脱敏
@@ -620,7 +620,7 @@ export function listAuditEvents(filter): Promise<AuditEvent[]>;
 | 会弹卡 | 判据 |
 |---|---|
 | `mcp__bi__run_native_query` | 服务器配置显式 `destructive` |
-| 用户自加的第三方 MCP 上未声明级别的工具 | `MCP_UNKNOWN_TOOLS` 默认 `confirm`（fail-closed） |
+| 用户自加的第三方 MCP 上未声明级别的工具 | `MCP_UNKNOWN_TOOLS` 默认 `confirm`（fail-closed）；外部 MCP + `fullAccess=true` 时会被跳过（不修，见 `SECURITY.md` §16 A2，生产设 `deny` + 关 `fullAccess`） |
 | 声明 `destructiveHint` 或服务器 `requireConfirm: true` 的工具 | risk.ts 第 3、5 条 |
 
 免确认：全部内置工具（workspace 无外部副作用）、`bi` 的 8 个只读（2026-09-19 起含新增的 `get_field_values`）、`yapi` 全部（本轮新增）、`chart` 的 `"*": "read"`、`movie` 白名单；子代理内**需用户确认**的操作**直接拒绝**（不弹卡），免确认的工作区写可执行（§9.7）。

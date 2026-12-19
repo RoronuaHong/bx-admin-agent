@@ -106,9 +106,9 @@
 | `POST /mcp/servers` | 新增或更新服务器（按 `id` upsert） | `Partial<McpServerConfig>` | `{ server: McpServerPublic }` / 400（校验失败） |
 | `DELETE /mcp/servers/:id` | 删除配置并断开连接，从所有会话启用集摘除 | — | `{ ok: true }` / 404 |
 | `POST /mcp/servers/:id/reload` | 重连并重列工具（配置变更后刷新） | — | `{ status: ServerStatus }` / 404 |
-| `POST /chat/mcp/custom` | 对话面板添加**远程 HTTP** 连接器（走会话不走管理员令牌；拒绝 stdio / 同名 / 覆盖系统自带） | `{ id; label; url; headerName?; headerValue? }` | `{ server: McpServerPublic }` / 400 |
+| `POST /chat/mcp/custom` | 对话面板添加**远程 HTTP** 连接器（走会话不走管理员令牌；拒绝 stdio / 同名 / 覆盖系统自带；写方法另受 `csrfOriginGuard` Origin 校验，见 `SECURITY.md` §17 B1） | `{ id; label; url; headerName?; headerValue? }` | `{ server: McpServerPublic }` / 400 |
 | `DELETE /chat/mcp/custom/:id` | 移除对话面板添加的连接器（仅 `removable` 的文件级 HTTP；断连 + 全部对话勾选摘除 + 审计） | — | `{ ok: true }` / 404 |
-| `POST /chat/mcp/servers/:id/reload` | 对话里的「重连」：与管理端共用同一处理器，不走管理员令牌 | — | `{ status: ServerStatus }` / 404 |
+| `POST /chat/mcp/servers/:id/reload` | 对话里的「重连」：与管理端共用同一处理器；**现已在处理器内走 `adminDenied()` 管理令牌校验**（2026-12-18 A1 修复，见 `SECURITY.md` §16），但仍属 `/chat/*` 会话路由 | — | `{ status: ServerStatus }` / 401 / 404 |
 | `GET /chat/mcp/servers` | 可用服务器（含连接状态）+ **该对话**已启用 id | `?conversationId=` | `{ conversationId; available: ServerStatus[]; enabled: string[] }` |
 | `PUT /chat/mcp/servers` | 保存勾选结果到**该对话**，触发对应连接/断开（异步） | `{ conversationId; enabled: string[] }` | `{ conversationId; enabled: string[]; available: ServerStatus[] }` |
 | `GET /chat/skills` | 技能目录索引 + 该对话勾选的技能 | `?conversationId=` | `{ conversationId; available: SkillMeta[]; enabled: string[] }` |
@@ -303,7 +303,7 @@ MCP_BUILTIN_SERVERS=[{"id":"remote-api","label":"内部接口","transport":"http
 |---|---|---|---|
 | stdio 能拉起哪些命令 | `MCP_ALLOWED_COMMANDS`（逗号分隔；认命令名，也认完整路径） | 未配 = 放行 | `NODE_ENV=production` 且未配时，stdio **直接拒绝**。开发环境仍放行。配了之后只列实际会用的命令，例如 `node,npx` |
 | 命令、端点或脚本被换掉就拒绝 | `MCP_REQUIRE_PROVENANCE=on` | 未配 = 建连不检查、不拦。只有打开 `GET /mcp/provenance` 才会比对并告警；这时仅脚本内容变化会更新基线，命令 / `url` / 请求头变化保留旧基线 | 打开后，stdio 与 HTTP 都在建连前检查。命令、`url`、请求头或本地脚本内容与基线不一致就拒绝这次连接。请求头只保存哈希。不哈希 `node` / `npx` 本体 |
-| 未声明风险的 MCP 工具 | `MCP_UNKNOWN_TOOLS` | `confirm`（弹确认卡） | 交互环境保持 `confirm` 或改为 `deny`。不要设 `allow`。硬拒（`deny`，以及 `sql-readonly` 判定的非只读 SQL）不受「完全访问」豁免 |
+| 未声明风险的 MCP 工具 | `MCP_UNKNOWN_TOOLS` | `confirm`（弹确认卡） | 交互环境保持 `confirm` 或改为 `deny`，不要设 `allow`。**注意**：外部连接器 + `fullAccess=true` 时 `confirm` 会被静默跳过（见 `SECURITY.md` §16 A2），**生产对外部 MCP 一律设 `deny` 并关闭 `fullAccess`**；仅纯交互 / 可信内网可暂留 `confirm`。硬拒（`deny`，以及 `sql-readonly` 判定的非只读 SQL）不受「完全访问」豁免 |
 | 数据库账号本身只读 | Metabase / 库侧账号 | 服务端 `sql-readonly` 与适配器各有一层 | 库账号做成只读角色。这一层不在本仓库，见 `docs/text2sql-text2api-plan.md`。SQL 文本闸不能代替账号权限 |
 
 每个服务器再配 `tools`（只注入需要的工具）和 `toolRisks`（读 / 写 / 破坏）。新工具漏了 `toolRisks` 会走未知兜底，交互里每次都弹卡。

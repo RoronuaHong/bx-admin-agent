@@ -298,6 +298,7 @@ stdio 传输会 `spawn` 任意命令。命令白名单（`MCP_ALLOWED_COMMANDS`�
 - [ ] 改 `.env` / 代码后重启：`pm2 delete agent-server-dev` → 确认 8787 释放 → `pm2 start ecosystem.dev.config.cjs --only agent-server-dev`。
 - [ ] 不信任网络下部署 `run_tool_code`/`run_command`/`run_script` 前，先解决 §8.4 的沙箱缺口。
 - [ ] 生产设置 `NODE_ENV=production`，并配置 `MCP_ALLOWED_COMMANDS`（未配则 stdio MCP 起不来）。需要内容级拒绝时再开 `MCP_REQUIRE_PROVENANCE=on`。
+- [ ] 生产对外部 MCP 设 `MCP_UNKNOWN_TOOLS=deny` 或逐项配 `toolRisks`；高敏会话关闭 `fullAccess`（§16.3 A2）
 - [ ] 生产 BI 配置 `BI_READONLY_API_KEY`（未配置时适配器拒绝连接，不会回落 `BI_API_KEY`）；并在 BI MCP 服务器配置登记 `"readOnlySqlTools": ["run_native_query","execute_sql","query"]`，否则服务端原生 SQL 硬拒不生效、只剩适配器层。数据库账号须专用只读角色（`GRANT SELECT`），不能只靠代码层过滤。
 - [ ] 依赖审计进非阻断 CI；前端类型检查进非阻断 CI（巨型 SFC 结果不稳定）。
 
@@ -325,6 +326,154 @@ stdio 传输会 `spawn` 任意命令。命令白名单（`MCP_ALLOWED_COMMANDS`�
 | trace 保留期 / 遗留回收 | ✅ 已做 | `TRACE_RETENTION_DAYS`（默认 30 天，启动 + 每 24h）回收过期 run/rounds/spans 明细、孤儿子文件、以及旧格式遗留（`<uuid>.jsonl`，当前无读取方）。损坏行**保留不删**（宁可留痕不误删证据）；不匹配任何已知形态的文件（如 analytics 的 `analytics-standalone.jsonl`）**一律不动** |
 
 > 本表只登记安全控制项。仍敞开的非纯安全缺口（目标约束层 / 批量相似请求检测 / trace 采样 / 交互式会话 per-run 收窄）以 `BEST_PRACTICE_ALIGNMENT.md` §10 #6–#7、§4、§7 P2、§11.4 为准。
+
+---
+
+## 16. 数据外泄专项审计（2026-12-18）
+
+### 16.1 背景与结论
+
+用户提供的印度 / 巴西 QA 邮箱清单（如 `qa_probe_001@example.com`、`qa_idor_a_620988@example.com`）在本仓库工作区与完整 git 历史中**零命中**；仓库没有任何账号创建工具或写入这类邮箱的代码。唯一与 `orca-mcp` 相关的是 `apps/agent-server/.env.example:104` 的示例配置：公共托管的 TMDb 数据源，工具白名单全部为 `movies_*` / `tv_*` 只读查询，`toolRisks: {"*":"read"}`。**它不可能直接产生那批账号**；风险只在于它是外部 HTTP MCP，其返回文本属于不可信输入，可借模型间接调用本项目自己的写工具。
+
+审计结论：存在真实的数据外泄风险，主要集中在「管理端点鉴权」「未知外部工具默认放行」「出站地址校验」「owner 隔离边界」四处。本节记录发现、处置与残余风险；代码与测试完成后回写状态。
+
+### 16.2 发现清单
+
+| 编号 | 级别 | 问题 | 证据 | 处置 |
+| --- | --- | --- | --- | --- |
+| A1 | 高 | `/chat/*` 整体豁免全局 admin 令牌；`/chat/mcp/servers/:id/reload` 没有单独令牌校验，任何会话可触发配置化 MCP 重连（含 stdio spawn） | `src/app.ts:1114`、`src/app.ts:1555` | ✅ 已修复：reload 共用处理器内显式 `adminDenied()`，补令牌缺失/正确两条测试 |
+| A2 | 高 | 默认 `fullAccess = true` 会使「未声明级别的外部工具」跳过确认卡；`MCP_UNKNOWN_TOOLS=confirm` 的默认安全口径在外部连接器上被默认值静默覆盖 | `src/chat.ts:5054`、`src/chat.ts:3649`、`src/risk.ts:40-61` | ❌ 不在代码层修复（见 §16.3）：改默认会让依赖免确认的既有 MCP 流程卡在确认卡，两个 e2e 实测超时。用 `MCP_UNKNOWN_TOOLS=deny` + 显式 `toolRisks` + 关闭 `fullAccess` 缓解 |
+| A3 | 中高 | 管理端新增 HTTP MCP 只校验 url 非空，未做私网 / 元数据地址拦截；聊天面板新增连接器已有 `checkFetchTarget` | `src/mcp/config.ts:141`、`src/app.ts:1565` | ✅ 已修复：管理端复用 `checkFetchTarget`，遵循 `MCP_CUSTOM_ALLOW_PRIVATE` 例外 |
+| A4 | 中高 | 通知 webhook 只在写入时校验域名白名单，发送时不复核；带外篡改 `.data/notify-channels.json` 可形成外发通道 | `src/notify/channels.ts:96-117`、`src/notify/deliver.ts:664` | ✅ 已修复：发送前按当前白名单复核 host，不在白名单不发请求 |
+| A5 | 中 | `image_gen` 对远端返回的 `url` 直接 `fetch`，未过 SSRF 检查 | `src/builtins.ts:1968` | ✅ 已修复：取字节前 `checkFetchTarget` |
+| A6 | 中 | owner cookie 明确不是认证；无主遗留数据全员可见可写；定时任务 `?conv=` 链接持有者可导出完整对话 | `src/owner.ts:1-4`、`src/conversations.ts:273-275`、`src/app.ts:1152-1157` | ❌ 架构限制：需登录 / 多租户体系，见 §15；本次不改数据语义 |
+| A7 | 中 | 默认不配 `AGENT_ADMIN_TOKEN` 即放行全局配置端点；默认只听本机 + 公网 fail-closed 缓解 | `src/admin-gate.ts:33-34`、`src/index.ts:32-41` | ❌ 部署决策：保持单机开箱行为，生产必须配置令牌（§14） |
+| A8 | 中 | 外部 MCP 的提示注入只能结构隔离、不能语义拦截 | `src/untrusted.ts:10` | ❌ 不可完全修复；靠确认闸门与工具最小权限兜底（A2 未改默认，更要依赖部署配置） |
+
+### 16.3 不可修复 / 需外部决策（最终）
+
+| 项 | 归类 | 原因与可采取的缓解 |
+| --- | --- | --- |
+| A2 `fullAccess` 默认 true | 产品行为决策，**不改代码** | 试验性改法（未知外部工具强制确认）已实测：`bi-skill-gate-e2e` 与 `mcp-scope-gate` 两个 e2e 挂在确认卡上超时。免确认是既有产品口径，收紧会大面积改变交互。缓解：部署侧设 `MCP_UNKNOWN_TOOLS=deny`、给连接器显式配 `toolRisks`、对高敏会话关闭 `fullAccess` |
+| A6 owner 隔离 / `?conv=` 链接读取 | 架构决策 | 匿名 cookie 是信任域设备标识，不是认证；无主遗留数据全员可见、任务链接持有者可导出对话。改成多租户会改变数据归属与既有链接行为。见 §15 |
+| A7 默认无 `AGENT_ADMIN_TOKEN` | 部署决策 | 保持单机开箱行为；公网绑定已有 fail-closed。生产必须按 §14 配令牌并反代加认证 |
+| A8 外部 MCP 提示注入 | 不可完全消除 | 护栏只做结构定界与控制符清洗，不识别自然语言语义（§8.4 同类边界）；靠确认闸门与最小权限工具集兜底 |
+| 模型供应商收全量对话与工具结果 | LLM 应用固有出网 | 只能通过部署选型 / 合同约束管理，代码层无法消除 |
+| 环境变量提供的 HTTP MCP URL | 部署侧确认 | 本次只补了管理端新增路径的 SSRF 校验；`MCP_BUILTIN_SERVERS` 由部署方写入，启动期强校验会影响现有私网 MCP，需先盘点实际配置再决定 |
+| 子进程无 OS 级沙箱 | 需容器化 | 见 §8.4 / §15；代码层只是拒绝清单，不是隔离 |
+
+### 16.4 验收结果（2026-12-18）
+
+- ✅ A1、A3、A4、A5 已修复，均有针对性测试（admin 令牌、MCP 私网地址、webhook 出站复核、image_gen SSRF 源码断言）。
+- ✅ `pnpm --filter @bx/agent-server test`：155 个测试文件 / 1106 项全部通过（第一轮中间态；含 §17 B1 两条 CSRF 测试后的最终值为 **1107 项**，见 §17.4）。
+- ✅ A2 的试验性改动已回滚；A6–A8 及其余项保留为已知局限，见 §16.3。
+- ✅ 编辑文件 IDE 诊断零新增错误 / 警告。
+
+---
+
+## 17. 第二轮专项检查（2026-12-18，会话 / 授权 / 读取端点）
+
+### 17.1 范围
+
+第一轮覆盖出网通道、MCP、webhook、admin 令牌与 owner 基础边界；这一轮改查会话 cookie、CSRF / CORS、读端点越权、路径穿越、日志/导出脱敏与限流。
+
+### 17.2 发现与处置
+
+| 编号 | 级别 | 问题 | 证据 | 处置 |
+| --- | --- | --- | --- | --- |
+| B1 | 高 | `cors({credentials:true})` 接受配置来源与硬编码 localhost 开发端口，但 `/chat/*` 写请求没有 CSRF token / Origin 校验；同源不同端口属于 same-site，`SameSite=Lax` 挡不住 | `src/app.ts:1044-1066`、`src/app.ts:1128-1141` | ✅ 已修复：`csrfOriginGuard` 对 `/chat/*` 与 `/skills` 的写方法校验 `Origin`（白名单或与 Host 同源），无 Origin 的非浏览器调用放行 |
+| B2 | 高（已纠正） | 初查认为定时任务 run 缺 `ownerKey`，`/chat/trace/spans` 对无 owner run 放行可跨 owner 读 | `src/app.ts:1183-1192` | ❌ **误报**：定时任务在 `consumeTask(task, { ownerKey: schedule.ownerKey, ... })` 已传入 ownerKey（`src/app.ts:2572`），`buildRunTrace` 写入 run trace（`src/app.ts:449`），守卫实际有效，无需改 |
+| B3 | 高 | 定时任务 `?conv=` 链接可让任意 owner 读完整对话/导出/工作区文件（设计如此） | `src/app.ts:1152-1157`、`src/app.ts:2307-2406` | 架构决策：链接即读凭证，见 §16.3 A6；本次不改 |
+| B4 | 中 | session / owner cookie 无 `Secure`；session id 可由客户端指定且不轮换，owner cookie 完全客户端可控 | `src/session.ts:113-130`、`src/owner.ts:11-48`、`src/app.ts:983-989` | 部署决策 / 架构限制：见 §15 登录与多租户；HTTPS 反代可补 `Secure` |
+| B5 | 中 | 完整性校验接口返回全局 count/issues，未按 owner 过滤；基线摘要本身是全局的，不能简单传子集 | `src/app.ts:2082-2083`、`src/memory.ts:144-153` | 需改数据格式才可修；列为已知局限 |
+| B6 | 中 | 用户输入前 200 字与任务文本落 trace / task 记录未脱敏；`export.json` / `export.md` 也未走 `redactSensitive` | `src/app.ts:335`、`src/app.ts:2310-2327`、`src/task-store.ts:29-31` | 不修：脱敏用户输入会破坏导出完整性与排障证据；靠访问控制与磁盘权限 |
+| B7 | 中 | 导出与文件下载无独立限流，单次下载上限 20MB；owner cookie 可轮换绕过进程内限流 | `src/app.ts:2307-2406`、`src/rate-limit.ts:18-37` | 部署侧：反代层限流；代码层属多实例/架构限制 |
+| B8 | — | 工作区路径处理未发现穿越：`convDir()` 对 `conversationId` 做严格清洗 | `src/fs-store.ts:66-86` | ✅ 无问题 |
+
+### 17.3 不可修复 / 需外部决策（第二轮）
+
+- B3 任务链接读取、B4 cookie 身份体系、B5 全局完整性基线、B6 原文留档、B7 限流绕过：分别属于产品架构、数据格式与部署边界，不在本次代码补丁范围。
+- B2 经核实为误报，不列入待修。
+
+### 17.4 验收结果（2026-12-18）
+
+- ✅ B1 已修复，补跨站 Origin 被拒 / 白名单来源通过两条测试。
+- ✅ B2 经代码链路核实为误报：定时任务 `consumeTask` 传入 `ownerKey`，run trace 带归属，span 守卫有效。
+- ✅ `pnpm --filter @bx/agent-server test`：155 个测试文件 / 1107 项全部通过。
+- ✅ B3–B7 保留为已知局限，见 §17.3。
+
+---
+
+## 18. 全链路复核（2026-12-18）
+
+### 18.1 已逐段验证的链路
+
+- **入口链**：全局 error handler → CORS → 请求日志 → body 上限 → 安全响应头 → admin 令牌/限流 → CSRF 来源闸 → session/owner 挂接 → 路由。所有 `/chat/*` 写请求均经过 session + CSRF；非 chat 写请求均经过 admin 令牌（`/skills/*` 由 handler 自己校验）。
+- **工具执行链**：模型 `tool_call` → `subagentMayExecute` → `isHardDenied` → 澄清冻结 → 无人值守拒绝 → 确认卡 → 定时拒绝清单 → 正向允许清单 → `resolveToolRisk` → `execBuiltin` / `callMcpTool`。硬拒、原生 SQL 只读、不可信连接器注解、确认票据一次性与会话绑定均成立。
+- **存储/读取链**：九个持久化存储的 owner 过滤、原子写、保留期、脱敏与导出路径逐项核对；`conversationId` → 工作区路径严格清洗，未发现路径穿越。
+
+### 18.2 本轮发现与处置
+
+| 编号 | 级别 | 问题 | 处置 |
+| --- | --- | --- | --- |
+| C1 | 高 | CSRF 闸只挂在精确 `/skills`，`POST /skills/import`、`PUT /skills/:dir`、`PUT /skills/:dir/enabled`、`DELETE /skills/:dir` 全部绕过；未配 admin 令牌时可跨站写 | ✅ 已修复：增加 `app.use("/skills/*", csrfOriginGuard)` |
+| C2 | 中 | 同源 Origin 判定只比 host 不比 scheme，`http://` 来源可冒充 `https://` 同源 | ✅ 已修复：同时比 scheme，反代终止 TLS 时用 `X-Forwarded-Proto` 还原 |
+| C3 | 中 | admin 限流 key 直接采信客户端可伪造的 `X-Forwarded-For` | ✅ 已修复：默认忽略，只有显式 `TRUST_PROXY=on` 才采信；`env.prod.example` 补说明 |
+| C4 | 高 | `salesiq_chat_brief` 内置工具直接调 `callMcpTool`，未走连接器作用域闸；未启用 zoho-salesiq 的对话/子代理/定时任务也能读到 SalesIQ 会话内容 | ✅ 已修复：两次代调前均经 `hooks.admitMcp` |
+| C5 | 高 | `run_tool_code` 的代码桥未过定时拒绝清单与正向工具允许清单，可绕道调用 `list_schedules` 等本轮被摘掉的工具 | ✅ 已修复：`callToolFromCode` 增加 `builtinDenial` 与 `allowBuiltins` 校验 |
+| C6 | 高 | `export.json`/`export.md`/`GET /chat/conversations/:id` 原样导出 context、thinking、步骤参数与结果；脱敏只作用于最终回答 | ❌ 不修：对存留证据做脱敏会破坏导出完整性与排障；见 §17 B6 |
+| C7 | 高 | 定时任务 `?conv=` 链接持有者可导出完整对话（无 token） | ❌ 架构决策：链接即读凭证，见 §16.3 A6 |
+| C8 | 高 | 对话删除不清理 `chat_tasks`、trace、审计与上传附件，"删除"后数据仍存活一阵/永久 | ❌ 需级联删除与保留策略联动，改动面大，单列后续 |
+| C9 | 中 | `fs-store` 写入与 trace 清理重写非原子；审计 JSONL 无保留期 | ❌ 需统一原子写与审计留存策略，单列后续 |
+| C10 | 低 | `task` / `search_tools` 在风险闸之前分发，正向允许清单排除后仍可点名调用（内部仍有子代理限制） | ❌ 只读路径，记录在案 |
+| C11 | 低 | 风险登记断言只覆盖「spec → 登记表」，不反查「execBuiltin case → 登记表」；未登记时按未知 fail-closed | ❌ 非开放闸门，记录在案 |
+| C12 | 低 | `runId` 直接拼入 trace 文件路径，HTTP 层靠 `findRunTrace` 预检挡住；内部为服务端生成 id | ❌ 纵深防御缺口，记录在案 |
+
+### 18.3 不可修复 / 需外部决策（全链路）
+
+- C6（导出原文）、C7（链接读能力）、C8（级联删除）、C9（原子写与审计留存）、C10–C12（低危纵深项）：都涉及数据语义、保留策略或产品行为，不属于本次最小安全补丁。
+- 此前的 A2（默认 `fullAccess`）、A6–A8、B3–B7 结论不变。
+
+### 18.4 验收结果（2026-12-18）
+
+- ✅ C1–C5 已修复；`/skills/*` CSRF、scheme 混淆、代码桥/内置代调的闸门接线均有测试锚定。
+- ✅ `pnpm --filter @bx/agent-server test`：155 个测试文件 / 1110 项全部通过；连续两次复跑干净（其中一次出现过 3 条瞬时 worker error，无失败用例，复跑未再现）。
+- ✅ IDE 诊断零新增错误/警告。
+
+---
+
+## 19. 数据库外泄专项（2026-12-18）
+
+### 19.1 范围
+
+两条链路分开核查：① BI / 业务库（Metabase MCP → ClickHouse/业务库 → 模型上下文 / 通知 / 导出）；② 应用自身 MongoDB（连接配置、对话/任务/审计集合、上传附件、导出与删除）。
+
+### 19.2 修复项
+
+| 编号 | 级别 | 问题 | 处置 |
+| --- | --- | --- | --- |
+| D1 | 高 | `/chat/upload/:id` 无归属校验，任何会话拿到 id 就能读他人上传的数据库导出/CSV 附件 | ✅ `uploads.ts` 记录 `ownerKey`，读图/读文件与 HTTP GET 均按 owner 放行；旧数据无 ownerKey 保持兼容 |
+| D2 | 高 | 生产环境可被单个 MCP 连接器用 `NODE_ENV=development` 降级，`resolveMetabaseKey` 回落全权 `BI_API_KEY` | ✅ `mcpChildEnv` 在父进程 production 时强制覆盖 `NODE_ENV=production`，配置侧无法降级 |
+| D3 | 高 | SQL 只读闸门未覆盖扩展文件读取/外连：`pg_read_binary_file`、`pg_ls_dir`、`lo_import`、`dblink`、`http_get/post`、`set_config`、`SELECT ... INTO`、`cluster()`、`kafka()` 等首词仍是 select，可把库外数据或整表读进上下文 | ✅ `scripts/sql-readonly-common.mjs` 增补黑名单；服务端与适配器共用同一模块，两道闸同步生效 |
+| D4 | 中 | `run_native_query` / `execute_query` 的 `limit` 与单元格长度无硬上界，一次查询可把整库灌进模型上下文并经通知外发 | ✅ 适配器侧 `clampQueryLimit`（1000 行）与 `clipCell` / 取值截断（2000 字符） |
+| D5 | 中 | `get_field_values` 字段取值可含超长文本，缓存路径与聚合路径均无长度上限 | ✅ 两条取值路径统一截断 |
+
+### 19.3 不能修复 / 需外部决策
+
+| 项 | 归类 | 说明 |
+| --- | --- | --- |
+| `run_command` / `run_script` 在 `fullAccess` 下读 `.env` / `MONGO_URI` 并直连 MongoDB | 产品决策（最高残余风险） | 命令执行是通用能力，靠命令串黑名单会不断被绕过；唯一可靠口径是生产关闭 `fullAccess` 或禁用这两个工具 |
+| `execute_query` 跑已保存卡片未过 `assertSql` | 需 BI 侧治理 | 恶意/被篡改的卡片 SQL 不经静态闸门；要求 BI 管理员账号可信并限制卡片编辑权限（§16 A2 同类） |
+| 查询结果/对话原文发给模型供应商 | LLM 应用固有出网 | 代码层不可消除；靠供应商选型与合同约束 |
+| 导出仍然原样带 context / thinking / 步骤参数；删除不级联清理任务/trace/审计 | 产品与保留策略 | 见 §17 B6、§18 C8 |
+| 导出端点无独立限流；进程内限流多实例失效 | 部署侧 | 反代层限流 |
+| MongoDB 只读账号与网络隔离 | 部署侧 | 当前应用账号具备读写；生产应最小化库账号并限制 27017 可达面 |
+
+### 19.4 验收结果（2026-12-18）
+
+- ✅ D1–D5 已修复，新增 owner 隔离、生产 NODE_ENV 防降级、SQL 扩展黑名单、查询行数/单元格截断测试。
+- ✅ `pnpm --filter @bx/agent-server test`：155 个测试文件 / 1112 项全部通过。
+- ✅ IDE 诊断零新增错误/警告。
 
 ---
 
@@ -359,3 +508,15 @@ stdio 传输会 `spawn` 任意命令。命令白名单（`MCP_ALLOWED_COMMANDS`�
 | MCP 原生 SQL 只读闸 | `src/risk.ts`、`src/sql-readonly.ts` |
 | 审计 | `src/audit.ts` |
 | 依赖覆盖 | `pnpm-workspace.yaml`（`overrides:`） |
+| MCP reload 令牌闸门（§16 A1） | `src/app.ts`（`reloadMcpServerById` 内 `adminDenied`） |
+| HTTP MCP 管理端 SSRF（§16 A3） | `src/app.ts`（`POST /mcp/servers` 的 `checkFetchTarget`） |
+| webhook 出站 host 复核（§16 A4） | `src/notify/deliver.ts`（`sendToChannel`） |
+| image_gen 返回 URL 闸门（§16 A5） | `src/builtins.ts`（`checkFetchTarget`） |
+| `/chat/*` / `/skills` 写请求 CSRF 来源闸门（§17 B1、§18 C1–C2） | `src/app.ts`（`csrfOriginGuard`，覆盖 `/skills/*`，含 scheme 校验） |
+| admin 限流来源可信开关（§18 C3） | `src/app.ts`（`TRUST_PROXY`）、`env.prod.example` |
+| 内置工具代调 MCP 作用域闸（§18 C4） | `src/builtins.ts`（`salesiq_chat_brief` 的 `hooks.admitMcp`） |
+| 代码桥顶层闸门同口径（§18 C5） | `src/chat.ts`（`callToolFromCode` 的 `builtinDenial` / `allowBuiltins`） |
+| 上传附件 owner 隔离（§19 D1） | `src/uploads.ts`（`ownerKey` / `ownerAllowed`）、`src/app.ts`、`src/chat.ts` |
+| BI 只读 key 防降级（§19 D2） | `src/mcp/hub.ts`（`mcpChildEnv` 强制 production `NODE_ENV`） |
+| SQL 外泄黑名单单一来源（§19 D3） | `scripts/sql-readonly-common.mjs` |
+| BI 结果行数/单元格截断（§19 D4–D5） | `scripts/metabase-mcp.mjs`（`clampQueryLimit` / `clipCell`） |

@@ -87,7 +87,7 @@ user: 123
 | 删文件 | `delete_file` | **缺** |
 | 终端 / 脚本执行 | `execute_command` | **缺**（§6 论证暂不给） |
 | 代码校验 | `read_lints` | **缺**（仅在 agent 需改业务项目代码时才有价值） |
-| 生图 | `image_gen` | **缺**（建议走 MCP） |
+| 生图 | `image_gen` | `image_gen`（已落地；配置 `IMAGE_GEN_*` 后启用，见 §11.8） |
 | 联网检索 | `web_search` / `web_fetch` | `web_search` / `fetch_url`（齐，未配服务时不注入） |
 | 任务规划 | `todo_write` | `write_todos`（齐） |
 | 子代理 | `task`（含 team 模式） | `task`（并行批 + 独立取消，齐；无 team） |
@@ -163,7 +163,7 @@ user: 123
 | # | 项 | 结论 |
 |---|---|---|
 | 12 | `run_script` / 通用 `execute_command` | **暂不给**，论证见 §6 |
-| 13 | `image_gen` | 建议走 MCP 外部生图服务接入，不必内置 |
+| 13 | `image_gen` | 已内置并落地：配置驱动的 OpenAI 兼容 `/images/generations`（如智谱 cogview），配 `IMAGE_GEN_*` 启用；MCP 仍是可选替代路径 |
 
 ---
 
@@ -199,7 +199,7 @@ user: 123
 | PDF | ~~P1：内置渲染工具~~ → **v2 内置扩展** | `export_data`（`format: "pdf"`），选型与实现见 §10 | 原定「待选型后并入同一工具族」，现选型完成（pdfmake + CJK 字体内嵌） |
 | DOCX | ~~暂不做~~ → **v2 内置扩展** | `export_data`（`format: "docx"`），见 §10 | 用户明确要求补齐 Office 双件套（Word/PDF），推翻 v1「暂不做」决策 |
 | 图表 | 已落地 | 内置 `render_chart` | 前端本地渲染，零外链 |
-| 图片生成 | 走 MCP | 外部生图服务 | 需外部凭据，不属本机确定性能力 |
+| 图片生成 | 已落地（内置） | `image_gen`（OpenAI 兼容生图服务） | 配 `IMAGE_GEN_*` 启用（如智谱 cogview）；远程服务不可用时如实报错，不静默跳过 |
 
 **一句话**：Excel / CSV / JSON / MD 用「**1 个内置导出工具 + 1 个格式规范技能**」，PDF 待渲染引擎选型后并入同一工具族；**不出现「一格式一工具」**。
 
@@ -409,7 +409,7 @@ user: 123
 `export_data` 全家族（html/pdf/docx/xlsx/csv/json/md/txt）的反编造 / 自包含零外链 / 观感治理闭环后，把五条硬原则抽成**可复用规范** `docs/DELIVERABLE_GUARDRAILS.md`，覆盖所有"产出可下载/可查看文件"的内置工具，避免每加一个工具重踩坑。
 
 - **P2 工具对齐**：`run_script`（受控代码执行）与 `image_gen`（外部生图）现已真实落地，并核对符合统一护栏——
-  - `image_gen`：把远端 `url` 本地化落盘（`fsWriteBinary`），交付物不含外部链接；优先 `b64_json` 内联字节，绝不把外部 URL 透传给用户。
+  - `image_gen`：把远端 `url` 本地化落盘（`fsWriteBinary`），交付物不含外部链接；优先 `b64_json` 内联字节，绝不把外部 URL 透传给用户。远端 `url` 先过 SSRF 闸门（`checkFetchTarget`）并以 `redirect:"error"` 拒绝跳转、加独立超时；落盘前按字节魔数识别真实格式（JPEG→`.jpg`/PNG→`.png`/WebP→`.webp`），识别不出即报错，不静默按 `.png` 交付。启用需配 `IMAGE_GEN_BASE_URL` / `IMAGE_GEN_API_KEY` / `IMAGE_GEN_MODEL`（模板见 `.env.example`）。
   - `run_script`：只透传原始执行输出（`runShell`），不包裹编造文案。
 - **CI 级硬卡点**：新增 `tests/governance-guardrails.test.ts`（[G1]–[G4]），在套件内随 CI 运行——源码级钉死「`report.ts` 零外链字面量」「无默认标题兜底 `|| "数据分析报告"`/`|| "导出数据"`」「`externalRefHint` 与 `.html` 卡片逻辑存在」「`image_gen` 本地化 / `run_script` 透传」。行为级回归仍由 `export-formats.test.ts`（[C2]–[C8]）与 `html-self-contained.test.ts`（[A]–[D]）锁死。
 

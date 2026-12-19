@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, inject, reactive, toRef } from "vue";
+import { computed, inject, nextTick, reactive, ref, toRef, watch } from "vue";
 import ChartCard from "./ChartCard.vue";
 import { bubbleContextKey } from "./bubble-context";
 import type { Bubble } from "../chat-types";
+import type { ArtifactSpec } from "@bx/shared";
+import { workspaceInlineUrl } from "../api";
 
 const props = defineProps<{ bubble: Bubble; isLatest: boolean }>();
 
@@ -64,6 +66,34 @@ function toggleForeign(id: number) {
 // 与 ChatPage 同款的 i18n 闭包（本地定义，避免透传）。
 const tx = (zh: string, en: string, pt = en, hi = en) =>
   uiLocale.value === "zh" ? zh : uiLocale.value === "pt-BR" ? pt : uiLocale.value === "hi" ? hi : en;
+
+// 图片产物内联预览（不新增 bubbleContext key，保持 43 键契约）：按 mime 判定，扩展名兜底兼容旧快照。
+const IMAGE_EXTS = /\.(png|jpe?g|webp|gif)$/i;
+function isImageArtifact(a: ArtifactSpec): boolean {
+  return (a.mime || "").startsWith("image/") || IMAGE_EXTS.test(a.name || "") || IMAGE_EXTS.test(a.path || "");
+}
+function imageInlineUrl(a: ArtifactSpec): string {
+  return workspaceInlineUrl(currentId.value, a.path);
+}
+// 放大弹窗：点缩略图就地放大，点遮罩 / × / Esc 关闭。
+const lightboxArtifact = ref<ArtifactSpec | null>(null);
+function openLightbox(a: ArtifactSpec) {
+  lightboxArtifact.value = a;
+}
+function closeLightbox() {
+  lightboxArtifact.value = null;
+}
+function onLightboxKey(e: KeyboardEvent) {
+  if (e.key === "Escape") closeLightbox();
+}
+const lightboxEl = ref<HTMLElement | null>(null);
+// 打开后把焦点移到弹窗，Esc 才能立即生效；关闭后焦点归位到触发它的气泡。
+watch(lightboxArtifact, async (a) => {
+  if (a) {
+    await nextTick();
+    lightboxEl.value?.focus();
+  }
+});
 
 // 门禁未执行（refused）步骤：收起态摘要对用户友好化——隐藏给 agent 的内部指令
 // （如「先读 business-data-query 技能 / 下一轮再调用」），只说明「未执行且非失败/缺数」，
@@ -142,8 +172,12 @@ function stepSegments(step: { result?: string }): StepSegment[] {
        值是运行时序号（不落库），只在本页面会话内寻址。tabindex="-1" 供跳转后落焦，不进 Tab 序列。 -->
   <div class="row" :class="b.role" :data-bubble-id="b.id" tabindex="-1">
     <p v-if="b.role === 'notice'" class="model-switch">{{ b.text }}</p>
-    <!-- has-chart：带图表的气泡要给确定宽度（否则气泡按文字收缩，图表卡片的百分比宽度会塌成窄条）。 -->
-    <div v-else class="bubble-wrap" :class="{ 'has-chart': !!b.charts?.length }">
+    <!-- has-chart / has-image：带图表或图片的气泡要给确定宽度（否则气泡按文字收缩，卡片百分比宽度会塌成窄条）。 -->
+    <div
+      v-else
+      class="bubble-wrap"
+      :class="{ 'has-chart': !!b.charts?.length, 'has-image': !!b.artifacts?.some(isImageArtifact) }"
+    >
       <div class="bubble">
         <div
           v-if="b.todos?.length || b.steps?.length || b.subagents?.length || hasThinking(b) || (b.streaming && !b.text)"
@@ -410,6 +444,17 @@ function stepSegments(step: { result?: string }): StepSegment[] {
           />
         </div>
         <div v-for="(a, ai) in b.artifacts || []" :key="`artifact-${ai}`" class="artifact-card">
+          <!-- 图片产物：直接内联展示缩略图（点开放大），不再只给一个下载按钮 -->
+          <button
+            v-if="isImageArtifact(a)"
+            type="button"
+            class="artifact-card__thumb"
+            :title="tx('点击放大', 'Click to enlarge', 'Clique para ampliar', 'बड़ा करने के लिए क्लिक करें')"
+            :aria-label="`${a.name} — ${tx('放大预览', 'Enlarge preview', 'Ampliar', 'बड़ा देखें')}`"
+            @click="openLightbox(a)"
+          >
+            <img :src="imageInlineUrl(a)" :alt="a.name" loading="lazy" />
+          </button>
           <span class="artifact-card__name" :title="a.name">{{ a.name }}</span>
           <span class="artifact-card__meta">{{ formatBytes(a.bytes) }}</span>
           <button
@@ -453,6 +498,34 @@ function stepSegments(step: { result?: string }): StepSegment[] {
       </div>
     </div>
   </div>
+
+  <!-- 图片放大预览：Teleport 到 body，避免被气泡 overflow 裁切 -->
+  <Teleport to="body">
+    <div
+      v-if="lightboxArtifact"
+      ref="lightboxEl"
+      class="img-lightbox"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="lightboxArtifact.name"
+      tabindex="-1"
+      @click.self="closeLightbox"
+      @keydown="onLightboxKey"
+    >
+      <div class="img-lightbox__bar">
+        <span class="img-lightbox__title" :title="lightboxArtifact.name">{{ lightboxArtifact.name }}</span>
+        <span class="img-lightbox__meta">{{ formatBytes(lightboxArtifact.bytes) }}</span>
+        <a
+          class="img-lightbox__btn"
+          :href="workspaceDownloadUrl(currentId, lightboxArtifact.path)"
+          :download="lightboxArtifact.name"
+          @click.stop
+        >{{ tx('下载', 'Download', 'Descargar', 'डाउनलोड') }}</a>
+        <button class="img-lightbox__close" type="button" :aria-label="tx('关闭', 'Close', 'Fechar', 'बंद करें')" @click="closeLightbox">×</button>
+      </div>
+      <img class="img-lightbox__image" :src="imageInlineUrl(lightboxArtifact)" :alt="lightboxArtifact.name" @click.stop />
+    </div>
+  </Teleport>
 </template>
 
 <!-- 气泡专用样式：从 chat-page.css 拆出，仅含 .row/.bubble/.md :deep(...) 等气泡规则，

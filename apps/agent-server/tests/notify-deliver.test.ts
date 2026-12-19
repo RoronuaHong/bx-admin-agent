@@ -42,6 +42,14 @@ function fakeFetch(body: unknown = { errcode: 0, errmsg: "ok" }) {
   return { calls, impl };
 }
 
+test("[B0] 发送前复核目标域名：不在当前白名单的通道不发出请求", async () => {
+  const { calls, impl } = fakeFetch();
+  await expect(
+    sendToChannel(channel({ webhook: "https://evil.example.com/hook" }), { title: "T", body: "B" }, { fetchImpl: impl }),
+  ).rejects.toThrow(/域名不在允许列表/);
+  expect(calls.length).toBe(0);
+});
+
 test("[A] 加签：钉钉/飞书算法不同且可复算（钉钉需 URL 编码）", () => {
   const ts = 1700000000000;
   const secret = "SECabc";

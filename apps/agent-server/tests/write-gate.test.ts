@@ -102,6 +102,22 @@ test("[F] readonly 子代理：连免确认的工作区写也拒绝，闸门记 
   ).toContain('decision: "subagent_refused"');
 });
 
+test("[G] 代码桥与内置代调 MCP 不得绕过顶层闸门", () => {
+  const chatSrc = readFileSync(fileURLToPath(new URL("../src/chat.ts", import.meta.url)), "utf8");
+  const bridgeStart = chatSrc.indexOf("const callToolFromCode");
+  expect(bridgeStart, "代码桥入口应存在").toBeGreaterThan(-1);
+  const bridge = chatSrc.slice(bridgeStart, bridgeStart + 2200);
+  expect(bridge, "代码桥必须过定时运行拒绝清单").toContain("builtinDenial(ctx, name)");
+  expect(bridge, "代码桥必须过正向工具允许清单").toContain("ctx.allowBuiltins");
+
+  const builtinsSrc = readFileSync(fileURLToPath(new URL("../src/builtins.ts", import.meta.url)), "utf8");
+  const briefStart = builtinsSrc.indexOf('case "salesiq_chat_brief"');
+  expect(briefStart, "salesiq 内置工具应存在").toBeGreaterThan(-1);
+  const briefBlock = builtinsSrc.slice(briefStart, briefStart + 1500);
+  expect(briefBlock, "内置工具代调 MCP 必须过作用域闸（详情）").toContain("hooks?.admitMcp?.(detailName)");
+  expect(briefBlock, "内置工具代调 MCP 必须过作用域闸（消息）").toContain("hooks?.admitMcp?.(msgName)");
+});
+
 test("[D] 确认卡参数展示：长值头尾保留 + 显式省略，敏感键脱敏", () => {
   const long = `${"A".repeat(2000)}TAIL`;
   const rows = summarizeArgsForConfirm(JSON.stringify({ content: long, path: "results/a.md", token: "s3cret" }));

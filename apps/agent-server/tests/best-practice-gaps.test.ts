@@ -124,6 +124,16 @@ describe("MCP 子进程环境（不继承整份服务端环境）", () => {
     expect(env.CUSTOM_MCP_TOKEN).toBe("named");
     expect(env.MODEL_KEY).toBeUndefined();
   });
+  it("生产父进程禁止连接器把 NODE_ENV 降级为 development（BI 只读 key 不可绕过）", () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      expect(mcpChildEnv({ NODE_ENV: "development" }).NODE_ENV).toBe("production");
+    } finally {
+      if (previous === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previous;
+    }
+  });
 });
 
 describe("Metabase Key 不在生产回落管理员 Key", () => {

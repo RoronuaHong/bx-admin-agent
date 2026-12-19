@@ -13,7 +13,7 @@
 | `export_data`（html / pdf / docx） | 报告式文件 | `report.ts` 内联 `REPORT_CSS` + 内联 SVG；`buildPdf`/`buildDocx` 以 `if (title)` 守卫 |
 | `export_data`（xlsx / csv / json / md / txt） | 数据式文件 | 表格必填，确定性序列化 |
 | `fs_write`（`.html`） | 手写 HTML 下载卡片 | `externalRefHint` 软护栏（§3） |
-| `image_gen` | 图片（本地 PNG） | 远端 `url` 本地化落盘，不泄漏外部链接 |
+| `image_gen` | 图片（本地 JPEG/PNG/WebP） | 远端 `url` 本地化落盘，不泄漏外部链接；按字节魔数定格式 |
 | `run_script` | 执行结果回传 | 只透传原始输出，不包裹编造文案 |
 | `render_chart` | 对话内图表卡 | 前端本地渲染，零外链 |
 
@@ -23,7 +23,7 @@
    - HTML 报告：内联 CSS 变量设计系统（`REPORT_CSS`）+ 图表烘焙成内联 SVG；**不引任何 CDN / web font**，断网可开、Ctrl+P 干净存 PDF。
    - PDF：仅引本地字体资产（如 `assets/fonts/NotoSansSC-*.tt`），不出现 `https://`。
    - DOCX：由 Word 按字体名解析，不嵌入网络资源。
-   - `image_gen`：把远端 `url` 取到本地再落盘，交付物不含外部链接。
+   - `image_gen`：把远端 `url` 过 SSRF 闸门（`checkFetchTarget`）后以 `redirect:"error"` 取到本地再落盘，交付物不含外部链接；落盘按字节魔数识别 JPEG/PNG/WebP 定扩展名与 mime，识别不出即报错，不静默当 PNG 交付。启用需配 `IMAGE_GEN_*`（见 `.env.example`）。
 
 2. **禁止工具侧确定性编造**
    - 导出物的**每一段文案**都必须来自用户的真实输入或工具的真实返回；工具层**绝不注入**用户未提供的默认值（如默认 HTML 大标题「数据分析报告」、默认「导出数据」）。
@@ -62,7 +62,7 @@
 - **[G1]** `report.ts` 不出现 `http(s)://` 字面量（除 SVG 命名空间 `http://www.w3.org/2000/svg`）。
 - **[G2]** `report.ts` / `builtins.ts` 无默认标题兜底 `|| "数据分析报告"` / `|| "导出数据"`。
 - **[G3]** `externalRefHint` 与 `.html` 下载卡片逻辑存在。
-- **[G4]** `image_gen` 本地化落盘（`fsWriteBinary` + `b64_json`）、`run_script` 透传原始输出（`runShell`）。
+- **[G4]** `image_gen` 本地化落盘（`fsWriteBinary` + `b64_json` + URL 过 `checkFetchTarget`）、`run_script` 透传原始输出（`runShell`）。
 
 行为级回归由 `tests/export-formats.test.ts`（[C2]–[C8]：无标题不编造、零表格可用、零外链、pdf/docx 全家族一致）与 `tests/html-self-contained.test.ts`（[A]–[D]：软护栏命中/不误报/卡片回灌）锁死。
 

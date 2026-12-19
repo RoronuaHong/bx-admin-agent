@@ -30,7 +30,7 @@ const INVALID_PATH_ERROR =
  * 工作区不是任意二进制仓库，放行未知扩展名等于给「下载任意字节」开后门。
  * 文本类扩展名（csv/json/md/txt）不在此列——它们走 `fsWrite` 的文本路径。
  */
-const BINARY_EXTS = new Set([".xlsx", ".xls", ".pdf", ".docx", ".zip", ".pptx"]);
+const BINARY_EXTS = new Set([".xlsx", ".xls", ".pdf", ".docx", ".zip", ".pptx", ".png", ".jpg", ".jpeg", ".webp"]);
 
 /** 扩展名 → MIME（下载响应与产物卡片共用一份；未知扩展名回落 application/octet-stream）。 */
 const MIME_BY_EXT: Record<string, string> = {

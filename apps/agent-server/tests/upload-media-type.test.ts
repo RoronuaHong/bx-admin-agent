@@ -19,6 +19,13 @@ test("伪造 type：x.txt + text/html 落库为 text/plain，不按浏览器给�
   expect(res.headers.get("content-disposition")).toBe("attachment");
 });
 
+test("上传附件按 owner 隔离：跨 owner 与无 owner 上下文都读不到", async () => {
+  const saved = await saveUpload(fakeFile("db-dump.txt", "text/plain", "secret rows"), "owner-a");
+  expect(getUploadImage(saved.id, "owner-a")?.data.toString()).toContain("secret rows");
+  expect(getUploadImage(saved.id, "owner-b")).toBeNull();
+  expect(getUploadImage(saved.id)).toBeNull();
+});
+
 test("svg 伪装成 png 文件名：文件头不是 png，拒收", async () => {
   await expect(saveUpload(fakeFile("a.png", "image/svg+xml", "<svg onload=alert(1)>"))).rejects.toThrow(/不是 png/);
 });

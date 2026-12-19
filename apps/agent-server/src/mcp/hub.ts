@@ -168,6 +168,8 @@ export function mcpChildEnv(extra?: Record<string, string>): Record<string, stri
   for (const [key, value] of Object.entries(merged)) {
     if (value !== undefined) out[key] = value;
   }
+  // 生产态不允许单个连接器用 NODE_ENV=development 降级：BI 适配器据此回落全权 key。
+  if ((process.env.NODE_ENV || "").trim() === "production") out.NODE_ENV = "production";
   return out;
 }
 

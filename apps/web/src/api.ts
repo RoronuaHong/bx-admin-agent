@@ -779,6 +779,11 @@ export function workspaceDownloadUrl(conversationId: string, path: string): stri
   return `/agent/chat/conversations/${encodeURIComponent(conversationId)}/files/download?path=${encodeURIComponent(path)}`;
 }
 
+/** 工作区文件内联预览链接（图片产物在对话里 <img> 直显用；服务端回 Content-Disposition: inline）。 */
+export function workspaceInlineUrl(conversationId: string, path: string): string {
+  return `${workspaceDownloadUrl(conversationId, path)}&inline=1`;
+}
+
 // ---- 定时任务（服务端持久化；到点执行，结果回投对话，可选推送到 IM 机器人）----
 
 export type ScheduleStatus = "success" | "failed" | "cancelled" | "skipped" | "error";

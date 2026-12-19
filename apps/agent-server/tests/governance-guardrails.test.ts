@@ -49,9 +49,12 @@ describe("[G4] image_gen / run_script 已对齐自包含口径", () => {
   it("image_gen 把远端 url 本地化落盘（不泄漏外部链接给交付物）", () => {
     const code = readSrc("builtins.ts");
     const i = code.indexOf('case "image_gen"');
-    const block = code.slice(i, i + 3200); // 覆盖到 fsWriteBinary / b64_json 所在行
+    // 取到下一个 case 而不是固定字符窗口：case 里增加水印 / SSRF 等分支后会撑长，固定窗口会截不到 fsWriteBinary。
+    const next = code.indexOf('case "search_dingtalk_doc"', i);
+    const block = next > i ? code.slice(i, next) : code.slice(i, i + 3200);
     expect(block, "image_gen 未把结果落到工作区（自包含）").toContain("fsWriteBinary");
     expect(block, "image_gen 未优先内联字节（b64_json）").toContain("b64_json");
+    expect(block, "image_gen 返回地址未过 SSRF 闸门").toContain("checkFetchTarget");
   });
   it("run_script 只透传原始执行输出，不包裹编造文案", () => {
     const code = readSrc("builtins.ts");

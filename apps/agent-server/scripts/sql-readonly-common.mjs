@@ -18,10 +18,17 @@ const LEADING_KEYWORDS = ["select", "with", "show", "describe", "desc", "explain
 const DENY_KEYWORDS = [
   "insert", "update", "delete", "drop", "alter", "create", "truncate", "merge", "replace", "upsert",
   "grant", "revoke", "attach", "detach", "exec", "execute", "call", "copy", "load", "set", "reset",
+  // SELECT ... INTO 落表：首词仍是 select，但会落库，属于写操作。
+  "into",
 ];
 
-// 危险构造：首词是 select 也要拒（写文件 / 读文件 / 改库配置）。
-const DENY_PATTERNS = [/into\s+(out|dump)file/, /load_file\s*\(/, /pg_read_file\s*\(/, /writable_schema/];
+// 危险构造：首词是 select 也要拒（写文件 / 读文件 / 改库配置 / 外连数据源）。
+// 数据库外泄专项：扩展文件读取、dblink/http 外发、会话配置操纵均属越界能力，fail-closed。
+const DENY_PATTERNS = [
+  /into\s+(out|dump)file/, /load_file\s*\(/, /pg_read_file\s*\(/, /writable_schema/,
+  /pg_read_binary_file\s*\(/, /pg_(?:ls_dir|stat_file)\s*\(/, /lo_import\s*\(/,
+  /dblink\s*\(/, /(?:http_get|http_post)\s*\(/, /set_config\s*\(/,
+];
 
 // 表值函数（table-valued function）：能**越出数据库边界**的，一律拒。
 //
@@ -42,7 +49,8 @@ const DENY_PATTERNS = [/into\s+(out|dump)file/, /load_file\s*\(/, /pg_read_file\
 const DENY_TABLE_FUNCTIONS =
   "url|urlCluster|remote|remoteSecure|file|fileCluster|hdfs|hdfsCluster|s3|s3Cluster|gcs|oss|cosn|" +
   "azureBlobStorage|azureBlobStorageCluster|iceberg|icebergS3|icebergAzure|icebergHDFS|icebergLocal|" +
-  "deltaLake|deltaLakeCluster|hudi|hudiCluster|sqlite|mysql|postgresql|mongodb|redis|odbc|jdbc|executable";
+  "deltaLake|deltaLakeCluster|hudi|hudiCluster|sqlite|mysql|postgresql|mongodb|redis|odbc|jdbc|executable|" +
+  "executableScript|cluster|kafka";
 const DENY_TABLE_FN_RE = new RegExp(
   `\\b(${DENY_TABLE_FUNCTIONS}|s3\\w*|azure\\w*|iceberg\\w*|deltaLake\\w*|hudi\\w*|hdfs\\w*)\\s*\\(`,
   "i",

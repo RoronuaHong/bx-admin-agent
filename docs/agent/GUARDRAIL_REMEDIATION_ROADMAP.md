@@ -129,7 +129,7 @@
 - [x] **P0-4**：`hasDateWindow` 已支持 `toDateTime('… 08:00:00')` 与 DateTime 写法。
 - [x] **P1-1**：已排除 `!=`/`<>`，只认 `=` 为等值。
 - [x] **P1-2**：`GROUP BY` 只含序号时返回 null（放弃判定）。
-- [ ] **P1-10**：`app.ts` 重建 steps 保留 `executed`，无结果记 `interrupted`
+- [x] **P1-10**：`app.ts` 重建 steps 保留 `executed`，无结果记 `interrupted`（✅ 已闭环 2026-12-16，见 `OPEN_ITEMS.md` §0）
 
 ### 批次 3：专名护栏收口（消除边角死锁）
 - [ ] 按 3.3：纯小写单词类触发降为 **warn 档**（不阻断），保留"未读技能+真外部专名"硬拦

@@ -41,7 +41,7 @@ import { search as ragSearch, listSources as ragSources } from "./rag/store.js";
 import { addMemory, listMemory } from "./memory.js";
 import { appendAudit } from "./audit.js";
 import { addHistory, setFeedback } from "./movie/profile.js";
-import { fetchPage, readWebSearchConfig, webSearch } from "./web-search.js";
+import { checkFetchTarget, fetchPage, readWebSearchConfig, webSearch } from "./web-search.js";
 import { callMcpTool, findMcpToolSchema } from "./mcp/hub.js";
 import { composeChatBrief, conversationIdKeys } from "./salesiq-brief.js";
 import { getServer } from "./mcp/config.js";
@@ -1952,11 +1952,22 @@ export async function execBuiltin(
         };
       }
       const size = str(args, "size").trim() || "1024x1024";
+      // 去水印：OpenAI 兼容生图服务（智谱）支持 watermark_enabled=false 关闭显式/隐式水印。
+      // 默认 false（去水印）；设 true 保留。注意：智谱要求账号先在控制台签署免责声明，
+      // 未签时该参数被静默忽略（返回 200 但水印仍在）——这是服务方策略，代码侧无法绕过。
+      const watermarkEnabled = (process.env.IMAGE_GEN_WATERMARK || "false").toLowerCase() !== "false";
       try {
         const resp = await fetch(`${baseUrl.replace(/\/+$/, "")}/images/generations`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-          body: JSON.stringify({ model, prompt, n: 1, size, response_format: "b64_json" }),
+          body: JSON.stringify({
+            model,
+            prompt,
+            n: 1,
+            size,
+            response_format: "b64_json",
+            watermark_enabled: !watermarkEnabled,
+          }),
           signal: AbortSignal.timeout(120_000),
         });
         if (!resp.ok) return { ok: false, text: `image_gen 请求失败：HTTP ${resp.status}` };
@@ -1965,15 +1976,40 @@ export async function execBuiltin(
         if (!item) return { ok: false, text: "image_gen 返回为空" };
         let bytes: Buffer;
         if (item.b64_json) bytes = Buffer.from(item.b64_json, "base64");
-        else if (item.url) bytes = Buffer.from(await (await fetch(item.url)).arrayBuffer());
+        else if (item.url) {
+          // 远端返回的地址同样属于不可信输入：过 SSRF 闸门后再取字节，避免拿服务端去打内网。
+          const target = new URL(item.url);
+          const blocked = await checkFetchTarget(target);
+          if (blocked) return { ok: false, text: `image_gen 返回地址不可用：${blocked}` };
+          // 闸门只校验首跳：用 redirect:"error" 让 3xx 直接失败，杜绝「校验公网地址、跟重定向打内网」的绕过。
+          // 生图服务返回的图片直链首跳即 200（智谱实测），不需要跟随重定向。超时独立设，避免慢响应挂住整轮。
+          const imgResp = await fetch(target.toString(), {
+            redirect: "error",
+            signal: AbortSignal.timeout(60_000),
+          });
+          if (!imgResp.ok) return { ok: false, text: `image_gen 图片下载失败：HTTP ${imgResp.status}` };
+          bytes = Buffer.from(await imgResp.arrayBuffer());
+        }
         else return { ok: false, text: "image_gen 返回格式无法解析（既无 b64_json 也无 url）" };
-        const fileName = `image_${Date.now()}.png`;
+        // 服务端实际返回可能是 JPEG / PNG / WebP（智谱 cogview 系列即使带 response_format=b64_json
+        // 也常返回 JPEG 字节）。按魔数判真实格式再定扩展名，避免把 JPEG 存成 .png 导致下载后格式标注错。
+        const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+        const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+        const isWebp =
+          bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+          bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+        // 识别不出就如实报错，不静默按 .png 落盘——否则非图片字节会以 image/png 交付，前端显示成坏图。
+        if (!isJpeg && !isPng && !isWebp) {
+          return { ok: false, text: "image_gen 返回内容不是可识别的图片（JPEG/PNG/WebP），已拒绝落盘" };
+        }
+        const ext = isJpeg ? ".jpg" : isPng ? ".png" : ".webp";
+        const fileName = `image_${Date.now()}${ext}`;
         const written = fsWriteBinary(conversationId, fileName, bytes);
         if ("error" in written) return { ok: false, text: `图片写入失败：${written.error}` };
         return {
           ok: true,
           text: `已生成图片（${bytes.length} 字节），保存于工作区 ${fileName}，已作为下载卡片显示。`,
-          artifact: { path: written.path, name: fileName, bytes: written.bytes, mime: "image/png" },
+          artifact: { path: written.path, name: fileName, bytes: written.bytes, mime: mimeOf(written.path) },
         };
       } catch (err) {
         return { ok: false, text: `image_gen 调用异常：${String((err as Error)?.message || err)}` };
@@ -2374,6 +2410,11 @@ export async function execBuiltin(
       if (!cfg) return { ok: false, text: "zoho-salesiq 未配置：会话简报不可用" };
       const detailName = "mcp__zoho-salesiq__ZohoSalesIQ_getConversationById";
       const msgName = "mcp__zoho-salesiq__ZohoSalesIQ_getConversationMessages";
+      // 内置工具代调 MCP 同样要过作用域闸：hub 按工具名全局查找，不看本对话启用了哪些连接器。
+      const detailRefusal = hooks?.admitMcp?.(detailName);
+      if (detailRefusal) return { ok: false, text: detailRefusal };
+      const msgRefusal = hooks?.admitMcp?.(msgName);
+      if (msgRefusal) return { ok: false, text: msgRefusal };
       // 两个接口的 path_variables 分属两族（详情 screenname+conversation_id、消息 portalid+id），
       // 会话 id 键按【各自】schema 发现（实测共用一次发现必挂），portalid 等由 pathDefaults 逐工具注入。
       const detailPv: Record<string, string> = {};

@@ -1771,13 +1771,13 @@ export function withAttachments(turns: Turn[], attachmentCtx: string): Turn[] {
   return [...turns.slice(0, -1), { ...last, content: `${attachmentCtx}\n\n${last.content}` }];
 }
 
-export async function buildAttachmentContext(ids: string[] | undefined, conversationId: string): Promise<string> {
+export async function buildAttachmentContext(ids: string[] | undefined, conversationId: string, ownerKey?: string): Promise<string> {
   if (!ids?.length) return "";
   const blocks: string[] = [];
   const skipped: string[] = [];
   let usedTokens = 0;
   for (const id of ids) {
-    const found = getUploadFile(id);
+    const found = getUploadFile(id, ownerKey);
     const f = found ? { ...found, name: attachmentDisplayName(found.name) } : found;
     if (!f) {
       blocks.push(`（附件 ${id} 已过期或不存在，已跳过）`);
@@ -2382,6 +2382,13 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
   const callToolFromCode = async (name: string, args: Record<string, unknown>) => {
     const denied = toolCodeDenied(name);
     if (denied) return { ok: false, text: denied };
+    // 代码桥是第二条调用路径：定时运行拒绝清单与正向允许清单必须与顶层工具循环同口径，
+    // 否则 run_tool_code 能绕道调用 list_schedules 等本轮被摘掉的内置工具。
+    const builtinRefusal = builtinDenial(ctx, name);
+    if (builtinRefusal) return { ok: false, text: builtinRefusal };
+    if (!name.startsWith("mcp__") && ctx.allowBuiltins && !ctx.allowBuiltins.has(name)) {
+      return { ok: false, text: `代码里只能调用本次允许的工具：${name}` };
+    }
     // 范围闸排在技能闸前面：不在本次授权里的工具，不该收到「先读技能再重试」的引导。
     if (name.startsWith("mcp__")) {
       const outOfScope = mcpScopeRefusal(name);
@@ -5022,7 +5029,7 @@ export async function* chatStream(
     });
     // 聊天里随手贴的文档是用户提供的数据，不是系统规则：定界后拼在本轮 user 消息前面
     // （本轮临时上下文，不进持久历史）。任务级指引是服务端写的，仍放系统提示动态后缀。
-    const attachmentCtx = await buildAttachmentContext(opts.attachments, conversationId);
+    const attachmentCtx = await buildAttachmentContext(opts.attachments, conversationId, opts.ownerKey);
     const systemPrompt: SystemPrompt = opts.taskGuide?.trim()
       ? { ...system, dynamic: `${system.dynamic}\n\n${opts.taskGuide}` }
       : system;

@@ -1115,7 +1115,11 @@ export function createApp() {
     const denied = adminDenied(c);
     if (denied) return denied;
     if (RATE_ADMIN_PER_MIN > 0) {
-      const actor = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+      // X-Forwarded-For 客户端可伪造；只有显式声明 TRUST_PROXY=on（可信反代）时才采信。
+      // 否则所有请求共用 local 桶——宁可共享限流，也不给客户端一个绕过桶的开关。
+      const trustProxy = /^(1|on|true|yes)$/i.test(String(process.env.TRUST_PROXY || "").trim());
+      const forwarded = trustProxy ? c.req.header("x-forwarded-for")?.split(",")[0]?.trim() : "";
+      const actor = forwarded || "local";
       const rate = hitRateLimit(`admin:${actor}`, RATE_ADMIN_PER_MIN);
       if (!rate.allowed) {
         c.header("Retry-After", String(rate.retryAfterSec));
@@ -1124,6 +1128,36 @@ export function createApp() {
     }
     await next();
   });
+
+  // CSRF 兜底：/chat/* 与 /skills 只靠匿名 cookie 识别身份，没有 CSRF token。
+  // 浏览器跨站写请求会带 Origin；来源既不在 CORS 白名单、也不与当前 Host 同源时一律拒绝。
+  // 无 Origin 的 curl / 服务端调用不受影响（它们拿不到浏览器里的 cookie）。
+  const csrfOriginGuard = async (c: Context, next: () => Promise<void>) => {
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(c.req.method)) {
+      const origin = c.req.header("origin");
+      if (origin) {
+        let permitted = corsOrigins.includes(origin);
+        if (!permitted) {
+          try {
+            // 同源判定要连 scheme 一起比；反代终止 TLS 时用 X-Forwarded-Proto 还原外部协议。
+            const parsed = new URL(origin);
+            const forwardedProto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+            const expectedProto = forwardedProto ? `${forwardedProto}:` : new URL(c.req.url).protocol;
+            permitted = parsed.host === (c.req.header("host") || "") && parsed.protocol === expectedProto;
+          } catch {
+            permitted = false;
+          }
+        }
+        if (!permitted) {
+          return errorJson(c, 403, "CSRF_ORIGIN_REJECTED", "请求来源不被允许");
+        }
+      }
+    }
+    await next();
+  };
+  app.use("/chat/*", csrfOriginGuard);
+  app.use("/skills", csrfOriginGuard);
+  app.use("/skills/*", csrfOriginGuard);
 
   // 会话中间件（仅 chat 域）：统一解析匿名 cookie 会话 + 设备 owner（轻量归属隔离），
   // 新会话/新 owner 时回写 cookie，handler 直接取 c.get("session") / c.get("owner")。
@@ -1456,7 +1490,27 @@ export function createApp() {
     const body = await readJson<Partial<McpServerConfig>>(c);
     const invalid = validateServerInput(body);
     if (invalid) return errorJson(c, 400, "MCP_SERVER_INVALID", invalid);
-    const existed = connectorSlot(String(body.id || "")) === "file";
+    // 管理端与聊天面板一样不许把 HTTP 连接器指向本机 / 私网（元数据接口等）。
+    // 更新请求可省略 url，取已有配置做校验；显式开启 MCP_CUSTOM_ALLOW_PRIVATE 的内网部署除外。
+    const id = String(body.id || "");
+    const existing = id ? getServer(id) : null;
+    const transport = body.transport || existing?.transport;
+    const url = String(body.url || existing?.url || "");
+    if (transport === "http" && url && !customMcpAllowsPrivate()) {
+      let targetError: string | null;
+      try {
+        targetError = await checkFetchTarget(new URL(url));
+      } catch {
+        return errorJson(c, 400, "MCP_SERVER_INVALID", "连接器地址不是合法 URL");
+      }
+      if (targetError === FETCH_DNS_FAILED) {
+        return errorJson(c, 400, "MCP_SERVER_UNRESOLVABLE", "连接器域名解析失败，请检查地址");
+      }
+      if (targetError) {
+        return errorJson(c, 400, "MCP_SERVER_PRIVATE_TARGET", "连接器地址不能指向本机、私网或保留地址");
+      }
+    }
+    const existed = connectorSlot(id) === "file";
     const saved = upsertServer(body as McpServerConfig);
     // 管理端改的是全局配置（stdio 可 spawn 子进程），与对话路径的 mcp_write 同口径留痕；
     // 管理端没有会话上下文，只记决策/工具/原因。
@@ -1478,6 +1532,10 @@ export function createApp() {
   // reload 的设计是「连接失败也返回带 error 的状态」，走到异常说明是真故障（如配置读取竞争）：
   // 接成 502 明确错误码，而不是裸 500——前端据此显示「重连失败」，而非「服务端内部错误」。
   const reloadMcpServerById = async (c: Context) => {
+    // 该处理器同时挂在 /chat/* 上（全局中间件豁免路径），必须自己校验令牌：
+    // reload 会断开并重建连接，stdio 服务器会重新 spawn 命令，不能只靠设备 cookie。
+    const denied = adminDenied(c);
+    if (denied) return denied;
     const id = c.req.param("id") || "";
     let status: Awaited<ReturnType<typeof reload>>;
     try {
@@ -2371,10 +2429,14 @@ export function createApp() {
     }
     // 中文名走 RFC5987（filename*=UTF-8''…），避免下载时乱码 / 落空。
     const dispName = encodeURIComponent(stat.path.split("/").pop() || "file");
+    // inline=1：图片产物在对话气泡里 <img> 内联预览用。attachment 在部分浏览器/WebView 里
+    // 作为 <img src> 时会被当成下载而不渲染，显式 inline 保证缩略图与放大弹窗可靠显示；
+    // 默认仍是 attachment（点「下载」按钮的行为不变）。
+    const disposition = c.req.query("inline") === "1" ? "inline" : "attachment";
     return new Response(data, {
       headers: {
         "Content-Type": mimeOf(path),
-        "Content-Disposition": `attachment; filename*=UTF-8''${dispName}`,
+        "Content-Disposition": `${disposition}; filename*=UTF-8''${dispName}`,
         "Content-Length": String(data.length),
         "Cache-Control": "no-store",
       },
@@ -2465,7 +2527,7 @@ export function createApp() {
       const saved = [];
       for (const file of files) {
         try {
-          saved.push(await saveUpload(file));
+          saved.push(await saveUpload(file, c.get("owner")));
         } catch (error) {
           return c.json(
             {
@@ -2485,7 +2547,7 @@ export function createApp() {
   });
 
   app.get("/chat/upload/:id", (c) => {
-    const image = getUploadImage(c.req.param("id"));
+    const image = getUploadImage(c.req.param("id"), c.get("owner"));
     if (!image) return errorJson(c, 404, "UPLOAD_IMAGE_NOT_FOUND", "图片不存在或已过期");
     return new Response(new Uint8Array(image.data), {
       headers: {

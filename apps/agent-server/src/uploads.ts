@@ -68,6 +68,12 @@ interface StoredUpload {
   createdAt: number;
   path: string;
   name: string;
+  // 上传时所属的 owner；旧数据没有该字段，按兼容口径放行，新数据必须同 owner 才能读。
+  ownerKey?: string;
+}
+
+function ownerAllowed(item: StoredUpload, ownerKey?: string): boolean {
+  return !item.ownerKey || (!!ownerKey && item.ownerKey === ownerKey);
 }
 
 const store = new Map<string, StoredUpload>();
@@ -121,7 +127,7 @@ export async function saveUpload(file: {
   type: string;
   size: number;
   arrayBuffer(): Promise<ArrayBuffer>;
-}): Promise<{ id: string; name: string; size: number }> {
+}, ownerKey?: string): Promise<{ id: string; name: string; size: number }> {
   lazyPrune();
   const ext = resolveExt(file.name, file.type);
   if (!ext) {
@@ -145,14 +151,14 @@ export async function saveUpload(file: {
   }
   // 只认白名单扩展名对应的类型：浏览器上报的 type 可伪造（x.txt + text/html），读回时会按它当 Content-Type 同源返回。
   const mediaType = MEDIA_BY_EXT[ext] || "application/octet-stream";
-  store.set(id, { id, mediaType, size: file.size, createdAt: Date.now(), path, name: file.name || `upload.${ext}` });
+  store.set(id, { id, mediaType, size: file.size, createdAt: Date.now(), path, name: file.name || `upload.${ext}`, ownerKey });
   return { id, name: file.name || `upload.${ext}`, size: file.size };
 }
 
 /** 聊天记录文件读取（图片与文档附件同库）：保留 7 天，直接返回字节供 GET 端点输出。 */
-export function getUploadImage(id: string): { mediaType: string; data: Buffer } | null {
+export function getUploadImage(id: string, ownerKey?: string): { mediaType: string; data: Buffer } | null {
   const item = store.get(id);
-  if (!item) return null;
+  if (!item || !ownerAllowed(item, ownerKey)) return null;
   if (Date.now() - item.createdAt > FILE_TTL_MS) {
     drop(id, item.path);
     return null;
@@ -169,9 +175,9 @@ export function getUploadImage(id: string): { mediaType: string; data: Buffer } 
  * 读取一个已上传的文档附件原文（聊天里随手贴的 PDF / Word / Excel 等）。
  * 仅供本轮解析为文本注入上下文用；图片走 getUploadImage。
  */
-export function getUploadFile(id: string): { id: string; name: string; mediaType: string; path: string } | null {
+export function getUploadFile(id: string, ownerKey?: string): { id: string; name: string; mediaType: string; path: string } | null {
   const item = store.get(id);
-  if (!item) return null;
+  if (!item || !ownerAllowed(item, ownerKey)) return null;
   if (Date.now() - item.createdAt > FILE_TTL_MS) {
     drop(id, item.path);
     return null;

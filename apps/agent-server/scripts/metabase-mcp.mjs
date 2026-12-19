@@ -266,11 +266,24 @@ function renderCell(value) {
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
+// 数据库外泄护栏：单次返回行数与单元格长度都要有上界，避免一次查询把整库灌进模型上下文 / 通知。
+const MAX_QUERY_ROWS = 1000;
+const MAX_CELL_CHARS = 2000;
+function clampQueryLimit(value, fallback = 200) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), MAX_QUERY_ROWS) : fallback;
+}
+function clipCell(value) {
+  const text = renderCell(value);
+  return text.length > MAX_CELL_CHARS ? `${text.slice(0, MAX_CELL_CHARS)}…(单元格已截断)` : text;
+}
+
 // ---- 取数执行核心（run_native_query / execute_sql / query 共用，单一实现防漂移）----
 // 只读硬校验 / 多语句拦截 / 口径护栏由 bi-query-guard.mjs 的 assertSql 统一提供；
 // 执行渲染 + 结构化反馈信号集中在此；任何「执行 SQL」的入口都必须经它，
 // 不允许再各自内联一份（那正是 src/sql-readonly-common.mjs 注释里警示的漂移来源）。
 async function runSql(database_id, sql, limit = 200) {
+  limit = clampQueryLimit(limit);
   const check = assertSql(sql, { glossary: loadGlossary() });
   if (!check.ok) {
     // 校验拒绝也产出机读信号：errorKind=VALIDATION_REJECTED，可重试（改 SQL 后重试）。
@@ -325,7 +338,7 @@ async function runSql(database_id, sql, limit = 200) {
   const truncated = allRows.length > limit;
   const rows = allRows.slice(0, limit);
   const lines = [cols.join("\t")];
-  for (const row of rows) lines.push(row.map(renderCell).join("\t")); // NULL 与空串区分渲染：都是真实取值
+  for (const row of rows) lines.push(row.map(clipCell).join("\t")); // NULL 与空串区分渲染：都是真实取值
   if (truncated) lines.push(`…(已截断，共 ${allRows.length} 行，仅显示前 ${limit} 行)`);
   const echo = `-- 实际执行的 SQL（仅供核对口径，不要重复执行）：\n${check.sql}`;
   // 静态体检结论回灌（fail-open：照常执行，但把"可以怎么改"一并给模型，让它下次写对）。
@@ -344,6 +357,7 @@ async function runSql(database_id, sql, limit = 200) {
 
 // 执行已保存卡片（execute_query / query 传 question_id 共用）：与 runSql 一样在末尾附结构化反馈行。
 async function runCard(question_id, parameters, limit = 200) {
+  limit = clampQueryLimit(limit);
   const body = { ignore_cache: false, ...(Array.isArray(parameters) ? { parameters } : {}) };
   const r = await mb(`/card/${question_id}/query`, { method: "POST", body, query: true });
   if (!r.ok) {
@@ -362,7 +376,7 @@ async function runCard(question_id, parameters, limit = 200) {
   const truncated = allRows.length > limit;
   const rows = allRows.slice(0, limit);
   const lines = [cols.join("\t")];
-  for (const row of rows) lines.push(row.map(renderCell).join("\t"));
+  for (const row of rows) lines.push(row.map(clipCell).join("\t"));
   if (truncated) lines.push(`…(已截断，共 ${allRows.length} 行，仅显示前 ${limit} 行)`);
   return json(`${lines.join("\n")}\n\n${renderFeedbackLine(buildQueryFeedback({ ok: true, cols, rows, truncated }))}`);
 }
@@ -797,6 +811,7 @@ const TOOLS = [
         return json("表名或字段名不合法：只允许字母、数字、下划线、$（表名可用 schema.table 形式）。", true);
       }
       const cap = Math.min(Math.max(Number(limit) || 50, 1), 500);
+      const clipValue = (v) => (typeof v === "string" && v.length > MAX_CELL_CHARS ? `${v.slice(0, MAX_CELL_CHARS)}…(已截断)` : v);
 
       const r = await getDatabaseMetadata(database_id);
       if (!r.ok) return json(`[${r.status}] ${JSON.stringify(r.data)}`, true);
@@ -833,7 +848,8 @@ const TOOLS = [
           const values = raw
             .map((v) => (Array.isArray(v) ? { value: v[0], label: v[1] } : v))
             .slice(0, cap)
-            .map((v) => (v && typeof v === "object" ? v : { value: v }));
+            .map((v) => (v && typeof v === "object" ? v : { value: v }))
+            .map((v) => ({ ...v, value: clipValue(v?.value) }));
           if (values.length) return json({ ...hints, source: "field-values", values });
         }
       }
@@ -864,7 +880,7 @@ const TOOLS = [
         );
       }
       const rows = Array.isArray(payload.rows) ? payload.rows : [];
-      const values = rows.map((row) => ({ value: row[0] ?? null, occurrences: row[1] }));
+      const values = rows.map((row) => ({ value: clipValue(row[0] ?? null), occurrences: row[1] }));
       // 空值 / 空串必须显式点出来：它们是真实存在的取值，不是「没有数据」。
       const hasEmpty = rows.some((row) => row[0] === null || row[0] === "");
       const notes = [

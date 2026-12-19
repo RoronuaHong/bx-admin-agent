@@ -465,6 +465,36 @@ button.step-head:disabled {
   color: var(--accent);
 }
 
+/* 图片产物缩略图：点击放大。含缩略图的 artifact-card 改为可换行，缩略图独占一行 */
+.artifact-card:has(.artifact-card__thumb) {
+  flex-wrap: wrap;
+}
+
+.artifact-card__thumb {
+  flex: 0 0 100%;
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  padding: 0;
+  margin: 0 0 4px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--line) 20%, transparent);
+  cursor: zoom-in;
+}
+
+.artifact-card__thumb img {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+}
+
+.artifact-card__thumb:hover {
+  border-color: var(--accent);
+}
+
 /* 风险级别徽标：不只靠颜色，文字 + 色彩双通道。 */
 .confirm-level {
   margin-left: 6px;
@@ -694,7 +724,13 @@ button.step-head:disabled {
   width: min(100%, 760px);
 }
 
-.bubble-wrap.has-chart > .bubble {
+/* 图片产物气泡：同样需要确定宽度，否则缩略图塌成窄条；图片比图表窄一些即可 */
+.bubble-wrap.has-image {
+  width: min(100%, 560px);
+}
+
+.bubble-wrap.has-chart > .bubble,
+.bubble-wrap.has-image > .bubble {
   width: 100%;
 }
 
@@ -1380,3 +1416,75 @@ button.step-head:disabled {
 
 /* @keyframes mcp-pulse 已统一收敛到 chat-page.css（全局唯一来源），气泡侧 .mcp-dot.running 跨文件复用；
    此处不再重复定义，避免「改一漏一」两套关键帧不一致。 */
+
+/* 图片放大预览：Teleport 到 body 的全屏遮罩（scoped 属性由 Vue 一并加到 Teleport 内容，能命中） */
+.img-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 5000;
+  display: flex;
+  flex-direction: column;
+  background: rgba(0, 0, 0, 0.82);
+  cursor: zoom-out;
+}
+
+.img-lightbox:focus {
+  outline: none;
+}
+
+.img-lightbox__bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.img-lightbox__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.img-lightbox__meta {
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.img-lightbox__btn,
+.img-lightbox__close {
+  flex: 0 0 auto;
+  padding: 5px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.img-lightbox__btn:hover,
+.img-lightbox__close:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.img-lightbox__close {
+  font-size: 20px;
+  line-height: 1;
+  padding: 2px 10px;
+}
+
+.img-lightbox__image {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+  padding: 12px 16px 24px;
+  cursor: default;
+}

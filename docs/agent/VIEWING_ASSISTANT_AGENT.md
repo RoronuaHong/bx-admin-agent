@@ -6,7 +6,7 @@
 > **优先级**：高  
 > **宿主决策**：**不做 App**；先用本仓 **Web（`apps/web`）** 落地 Agent 应用形态与能力。  
 > **定位**：对话式观影助手（对标瑞幸 AI Lucky / BOSS 职决的交互范式），与 **B 端后台管理 Agent** 并列、工具隔离。  
-> **状态**：**V0 方案已定稿**（文档 only；缺能力用「占位」标出；**不写代码**）  
+> **状态（2026-12-18 对齐）**：**历史方案，已停止推进**——V0 方案本身已定稿，但描述的是已移除的 PC 后台管理 Agent 架构（见文首「与当前代码已脱节」）；文中「占位」能力均未实现，且**当前观影能力不依赖本方案**。当前架构以 [./CURRENT_ARCHITECTURE.md](./CURRENT_ARCHITECTURE.md) 为准，本文件仅为历史留档。  
 > **关联**：[MULTI_AGENT_ARCHITECTURE.md](./MULTI_AGENT_ARCHITECTURE.md)、[A2A_INTEGRATION.md](./A2A_INTEGRATION.md)
 
 ---
