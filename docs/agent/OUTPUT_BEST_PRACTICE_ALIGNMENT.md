@@ -84,7 +84,7 @@
 
 ### O2 ✅ 数字可溯源 / 不编造
 - ✅ 已落地：`grounding.ts` 零证据拦截 + 受约束诚实兜底 + 两阶段核验（抽断言/判支持，来源走服务端集合比对）。
-- ✅ 通用角色缺口已补（2026-12-22 状态对齐）：`roles.ts` 虽未给通用角色声明 `enforceGrounding`，但 `src/chat.ts:4804` 已改为 `roleEnforceGrounding === true || hasExternalDataSource(groundingTools)`——本轮存在外部数据源工具（MCP/联网/知识库）时动态开启，通用角色做数据查询零工具数据给具体事实同样受拦（`tests/hallucination-contract.test.ts:56-69` 锁住）。仅挂工作区工具时不开启，避免把写代码/翻译逼去凑证据。
+- ✅ 通用角色缺口已补（2026-12-22 状态对齐）：`roles.ts` 虽未给通用角色声明 `enforceGrounding`，但 `src/chat.ts:4804` 已改为 `roleEnforceGrounding === true || hasExternalDataSource(groundingTools)`——本轮存在外部数据源工具（MCP/联网/知识库）时动态开启，通用角色做数据查询零工具数据给具体事实同样受拦（`tests/hallucination-contract.test.ts:56-82` 锁住）。仅挂工作区工具时不开启，避免把写代码/翻译逼去凑证据。
 
 ### O3 ❌ 合计 / 汇总自检
 - **现状**：`grounding.ts:296/444` 把"四则运算等价改写"视为有支持 → "明细 60+60=120 但写成 130" 这类**算错不算无证据**，直接上屏。

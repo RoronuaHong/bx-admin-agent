@@ -60,7 +60,7 @@
 |---|---|---|---|---|
 | 决策点主动护栏（「已读 N 个定义却 0 执行」） | 🔴 | 纯函数 + 7 条单测已落地（`src/decision-guardrail.ts:15-43`、`tests/decision-guardrail.test.ts`），但 `shouldInjectDecisionHint`/`buildDecisionHint` 未接入 `chat.ts`；仍需接线 + 真实 BI 复跑 | 开发（高风险） | `docs/text2sql-text2api-plan.md:370,446,468` |
 | 「部分不可答要证据 + 全覆盖」强制执行 | 🔴 | 现仅靠技能文字引导，未在编排层强制 | 核心循环改动 + 用户确认 | `docs/text2sql-text2api-plan.md:469` |
-| ~~通用角色未设 `enforceGrounding`~~ | ✅ 2026-12-22 复核 | `src/chat.ts:4804` 已按「角色声明 OR 本轮有外部数据源工具」动态开启，`tests/hallucination-contract.test.ts:56-69` 锁住；角色字段本身仍 undefined 但缺口已被动态判定覆盖 | — | `docs/agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md:24,87` |
+| ~~通用角色未设 `enforceGrounding`~~ | ✅ 2026-12-22 复核 | `src/chat.ts:4804` 已按「角色声明 OR 本轮有外部数据源工具」动态开启，`tests/hallucination-contract.test.ts:56-82` 锁住；角色字段本身仍 undefined 但缺口已被动态判定覆盖 | — | `docs/agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md:24,87` |
 | P1 中文枚举 / 状态原样上屏 | 🟡 | `PENDING`/`active` 等枚举无服务端映射 | 映射设计 | `docs/agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md:94` |
 | 观影助手 V0 占位 | ⏸ | 文档 only；mock catalog / 用户 API / Skill/MCP/A2A 均为占位 | 产品决策 | `docs/agent/VIEWING_ASSISTANT_AGENT.md:9,100-111,193-202` |
 | 真异步子代理编排 + mid-flight steer | ⏸ | 刻意未做；需 `runLoop` 契约改写 + 消息注入通道 | 开发 | `docs/deep-agents-plan.md:148` |
