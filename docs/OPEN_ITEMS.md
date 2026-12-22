@@ -27,6 +27,7 @@
 - **2026-12-17 count_list_by_time 假卡死修复**：用户观察该工具 step 长期显示"执行中"。根因：服务端翻页无总时长上限（250 页 × 每页 MCP 60s 超时），且 tool_call→tool_result 之间无进度事件、前端 step 状态机显示死寂；并未发现真正死锁。**服务端**：`CountListRequest` 加 `deadlineAt`（绝对时间戳，重试共享），`countPagedList` 循环顶+取页后检查、超时返回 `complete:false`+原因（保留已扫页统计但 `formatCountReport` 隐去数字，不会被当真），`countListWithRetries` 超时不重试；builtins 从 `LIST_COUNT_DEADLINE_MS`(env, 默认 120s) 或模型可选 `deadlineMs`(钳制 5s..10min) 算 deadline。**前端**：`ToolStep` 加 `startedAt`，running 步骤复用现有每秒 `nowClock` 显示"执行中 · Ns/MmSs"；未加新定时器、未改协议/核心循环。契约测试字段数 41→43 三处同步。验证：server 155/1103、web 15/101、type-check 0，全绿。未提交。
 - **2026-12-17 剩余项全量扫描（仅登记，未改代码）**：复核 §0 全部 9 条 2026-12-17 完成项，均能在代码/测试找到支撑，**无「标完成但没落地」**。新发现 6 条低风险残留已登记到 §6 / §7：① `bubbleContext` 41→43 键数在 3 份 phase2 文档 + README 的残留；② 后端 9 个可观测端点前端只接了 trace/runs；③ 无人值守写端到端测试缺口；④ `bi-metabase-todo.md:136` toolNotes 状态仍写待补（`:138` 已完成）；⑤ 2 份文档仍称「无 `request_clarification`」；⑥ `verification-plan` 仍建议增强 prompt。另 12 条运行时/架构项（S-7 并发、per-run allowlist、SQL 语法校验、沙箱、限流、目标约束层、队列原子端点、C16/C17、子代理确认卡、多实例双 tick、Cron DST、决策点护栏）评估为高风险，维持原挂账不动。
 - **2026-12-18 安全专项审计（外来历次改动，本轮核实+文档对齐）**：`SECURITY.md` §16/§17 记录两轮数据外泄审计——A1（MCP reload 令牌）、A3（管理端 HTTP MCP 私网拦截）、A4（webhook 出站 host 复核）、A5（image_gen SSRF）、B1（`/chat/*` + `/skills` 写请求 CSRF Origin 守卫）**已修复并有针对性测试**；B2 经核实为误报；A2（fullAccess 默认覆盖 confirm）、A6/A7/A8、B3–B7 归类为产品/架构/部署决策或已知局限，不修。本轮核实：server 155 文件 / **1107** 测试全绿、type-check 0（与 §17.4 数字一致）；并把 8 处文档状态对齐——mcp-guide 的 reload 令牌/CSRF/生产 deny 口径、write-op-safety-plan 的 fullAccess 例外、GUARDRAIL 的 P1-10 勾选、agent-infrastructure 的 webhook 出站复核、SECURITY §16.4 的 1106→1107 中间态注记。**代码改动非本轮所写，仅核实与文档回写；未提交。**
+- **2026-12-22 全文档状态复核与低风险对齐（零运行时改动）**：全量核对 90 份 `docs/**/*.md` 与 `OPEN_ITEMS.md`，逐条对照代码/测试。已把**实际已落地却仍标未完成**的状态订正：`enforceGrounding` 动态开启（`src/chat.ts:4804`，`OUTPUT_BEST_PRACTICE_ALIGNMENT.md` O2 升 ✅）、交互式 `/chat/stream` 透传 `toolAllowlist`（`src/app.ts:1862,1948-1949`，`BEST_PRACTICE_ALIGNMENT.md` / `SECURITY.md`）、本地文档检索与 RAG 问答（`src/rag/`，`ENTERPRISE_ROADMAP.md` §2.2）、会话级只读授权 `applyGrant`（`src/risk.ts:206-209`，`write-op-safety-plan.md:510` 勾 `[x]`）、`bi-metabase-todo.md` 1.5/1.6（已固化/拍板）；并消解 8 处状态自相矛盾（阶段 2「执行中」→「部分完成」共 6 处、`GUARDRAIL_REMEDIATION_ROADMAP` P0-2 勾选矛盾、`send-mode` 设计状态）。新发现的漏登项已补进 §2/§7（P0-1/P0-2 重试/P1-5 等护栏批次、DBA P0 五项、输出排版子项、maps `.env` 协议修复、测试/部署清单缺口）。**本轮只改文档，未动运行时/配置/测试**；`.env` 的 `BI_BASE_URL` `https→http` 修复仍待确认（见 `maps/ALIGNMENT.md:151-157`）。
 - **2026-12-18 `docs/maps` 逐条对齐检查（只读核对 + 文档登记，未改 skill 语义 / 运行时）**：2 份业务笔记（`常用代码.md` 约 2500 行、`数据字典.csv` 107 行）与 `business-data-query/SKILL.md` + `caliber-glossary.json` 逐条核对，结论 **5 一致 / 13 冲突 / 10 maps 独有 / 3 skill 独有**，明细见新增的 `docs/maps/ALIGNMENT.md`。同时脱敏 `常用代码.md:7,9` 的 Metabase 明文凭据并在 `:3` 加安全提示。冲突处置：C1–C5 需业务 owner 拍板（并入 P0-2）、C6–C10 文档对齐即可、C11–C13 与 10 项独有须实测后再决定是否吸收；`apps/agent-server/config/analytics/` 不存在，夹具实际在 `tests/bi-known-tables.json` 与 `tests/bi-golden-set.json`。maps 整体只能作为「业务方实际写法」取样与反例库，**不可直接作为 skill 口径来源**，也不能反向覆盖 skill 默认口径。**追加核实（2026-12-18）**：本轮直连 `BI_BASE_URL/api/database` 仍超时（同 P2-2），未产生新实时查询；改用仓库中已保存的 Metabase / 后台实拉证据复核 C6–C10 并写入 `docs/maps/ALIGNMENT.md` §7——`clientType` 实测 `{0,1,4,5}` 证描述过期（T4）、`changeAmount` 有字段描述支撑、`SELECT timezone()` 与 `results_timezone` 均为 `Asia/Shanghai`（印度板另需 `Asia/Kolkata`）、`INGoogle10` 由运营后台 API 实拉确认库内无此值（属「口语有、库内无」）。maps 的错误性质已分层：客观笔误 / 过期枚举 / 另一套口径 / 当时未定稿，不能整份判错。**连库根因定位与实测更正（2026-12-18 续）**：此前"六种方式连不上"是 `.env` 的 `BI_BASE_URL` 写成 `https://`，该站仅 80 端口通（443 超时）、改用 `http://` 后 API 返回 200，非 Metabase 不可达。通过 BI MCP 真实连库后（明细见 `docs/maps/ALIGNMENT.md` §9）**推翻前述多条结论**：`INGoogle10` 真实有 200 万行且当天仍在新增（词典「无 10」错误）、`status=0` 与 `vipType=2 AND endDate>now()` 对在册会员完全等价（5,475,280 vs 810,202，alive 三值相同）、`payType` 的 `67/104/105/106` 真实存在、`orderStatus` 实际有 `1-7`（含 7）。**真正错**的只剩 `clientType` 的 `2/6`（实测 `{0,1,4,5}`）与 `amount` 作结算金额（`Int32`，实测 `amount=0,changeAmount=100` 近百万行）。第二轮补查（直连 HTTP 绕过本地闸门）再发现词典侧错误：`elt_app_params.ipCountryCode` 实测是**文本国名**（India/Pakistan…），而 `country_dimension`/`device_ip_country` 的 `valueAliases` 写成数值码 91/55——两个口径的取值类型写反；`elt_app_params.countryCode` 实测每 guid 恰好一行（n=u），skill 称其「同一设备多行会虚高」在本表不成立。另：`currencyType` 有 0/1/2 三种、`orderStatus=7` 有 142 行、`maxWatchProgress>=90` 与 `=100` 差 21 倍，均需业务定。复核定稿再修正两处：maps 的 `orderStatus=6` 用在「结算订单数/结算总金额」（`数据字典.csv:31` 与 `常用代码.md:1074-1075`）是**对的**，此前误列为错，maps 唯一笔误是「6:已退款」编号重复；`status=0` 正确但 `endDate` 是 `DateTime`，maps 的 `>=today()`（818,566）比词典 `>now()`（811,097）多算 7,469 人，属待业务定的边界差异。**未改** `.env` 与词典，词典错误需业务确认后修正。
 
 ## 1. BI / 数据正确性
@@ -42,7 +43,7 @@
 | P1-5 | 闸门误伤评审 | 🔴 | 列别名 `as call`、函数 `truncate` 被关键词误判；`ipCountryCode` 取值查询被硬拒；`checkCaliber()` 写死列名 | 专项评审 | `docs/bi-data-accuracy-backlog.md:80`；重复来源 `docs/bi-metabase-todo.md:137` |
 | P1-6 | 卡片直查后门 | 🔴 | `execute_query(question_id)` 曾绕过 `assertSql`/`lintSql`/SETTINGS/只读校验 | 开发 + 回归 | `docs/bi-data-accuracy-backlog.md:86` |
 | P2-1 | skill 触发端到端 | 🟡 | 确定性 E2E 已补（索引 / `read_skill` 工具 / 技能闸重试链路）；真实模型随机触发复跑仍待 | 真实模型额度 / 验证 | `docs/bi-data-accuracy-backlog.md:94`；重复来源 `docs/verification-plan-20261019.md:5,173` |
-| P2-2 | BI 凭据冒烟 | 🟡 | `BI_API_KEY` / `BI_BASE_URL` 已配置（值不记录），但本环境请求 BI 地址超时；仍需在可达网络里跑 `/api/database` + `SELECT 1` | 运维 / 可连通环境 | `docs/bi-data-accuracy-backlog.md:100`；重复来源 `docs/bi-metabase-todo.md:134,168` |
+| P2-2 | BI 凭据冒烟 | 🟡 | `BI_API_KEY` / `BI_BASE_URL` 已配置（值不记录）；**超时根因已定位为 `.env` 写成 `https://`（该站仅 80 端口通），临时改 `http://` 后 `/api/database` 200 且 `run_native_query` 真实取到数据（见 `docs/maps/ALIGNMENT.md:12-20,71-104`）**；`.env` 尚未回写协议、真实只读冒烟与 2.3/2.5 `search_values` 观测仍待 | 运维（确认后改 `.env` 协议） | `docs/bi-data-accuracy-backlog.md:100`；重复来源 `docs/bi-metabase-todo.md:134,168`、`docs/maps/ALIGNMENT.md:151-157` |
 | P2-3 | A/B 全量重跑 | ⏸ | 用户 2026-11-12 明确暂缓；目标达成记为「0%（未验证）」 | 用户授权 + 模型额度 | `docs/bi-data-accuracy-backlog.md:106`；重复来源 `docs/bi-metabase-todo.md:46,116,183` |
 | P2-4 | 中间表 / 未同步日交付纪律 | 🟡 | 文本规则已有，缺交付格式逐条检查留痕 | 验证 | `docs/bi-data-accuracy-backlog.md:112` |
 | B1 | 5 张 Metabase 隐藏表暴露 | 🔴 | 需管理员决定暴露或标 `deprecated`；影响 7 例金样 | Metabase Admin | `docs/bi-metabase-todo.md:100-102,160-162` |
@@ -51,15 +52,15 @@
 | — | 真·结果集 EX | ⏸ | 按决定暂缓；当前 EX 仅表示「返回非空」 | 决策 | `docs/bi-metabase-optimization-plan.md:592,750` |
 | — | ~~`get_metric_definitions` 的 `toolNotes` 注记~~ | ✅ 2026-12-17 | `.env` 的 `toolNotes` 已补该工具条目（口径唯一真相 / 冲突时以此为准）；`.env.example` 精简示例无需同步 | — | `docs/bi-metabase-todo.md:138`；`apps/agent-server/.env` |
 | — | BI 治理闭环 0% | 🔴 | FK 0/18、owner 全占位、5 张隐藏表未决；是 P0-2/B1/B2 的汇总项 | 业务 + 管理员 | `docs/bi-metabase-todo.md:184,187` |
-| — | `docs/maps` 业务笔记口径冲突（C1–C13） | 🔴 / 🟡 | 13 项冲突：**待业务签字** C1 订单状态 `=6` vs `IN(3,6)`（maps 自身两写并存、且「6:已退款」笔误）、C2 首充定义、C3 `changeAmount` 币种能否跨市场相加、C4 会员 `status=0`、C5 空语种中文名；**可文档对齐** C6 国家码来源表、C7 结算金额 `amount`、C8 `clientType` 过期枚举、C9 `INGoogle10`（口语有、库内无此字面值）、C10 时区；**需实测** C11 guid/uid 去重主体、C12 `payType` 枚举、C13 完播率阈值 90 vs 100 且聚合粒度不同。maps 另有 10 项独有口径候选，skill 有 3 项 maps 缺失口径 | 业务 owner（C1–C5 并入 P0-2）+ BI 评测（C6–C13） | `docs/maps/ALIGNMENT.md`；原始笔记 `docs/maps/常用代码.md`、`docs/maps/数据字典.csv` |
+| — | `docs/maps` 业务笔记口径冲突（2026-12-19 复查后 M/S/R/B 分层） | 🔴 / 🟡 | 原 C1–C13 已由 `docs/maps/ALIGNMENT.md` §2.1.1/§7/§9 的实测结论取代（M1 `clientType 2/6` 撤回、C9 `INGoogle10` 实测 200 万行、C7 `amount`/C4 `status=0` 有新定性）。**当前待办**：① 运维确认后修 `.env` 的 `BI_BASE_URL` `https→http`；② 业务确认 S1/S2/S3 词典修正与 B1–B5 待定口径（并入 P0-2）；③ 确认后给 maps 的 M2/M3 两处错误加注释指向权威口径（保留原 SQL） | 运维（协议）+ 业务 owner（S/B 并入 P0-2） | `docs/maps/ALIGNMENT.md:151-160`；原始笔记 `docs/maps/常用代码.md`、`docs/maps/数据字典.csv` |
 
 ## 2. 技能 / Agent
 
 | 事项 | 状态 | 缺什么 / 阻塞 | 依赖 | 来源 |
 |---|---|---|---|---|
-| 决策点主动护栏（「已读 N 个定义却 0 执行」） | 🔴 | 本批未做；`ToolAnnotationsSchema` 无透传通道，需 `chat.ts` 观察 + 真实 BI 复跑 | 开发（高风险） | `docs/text2sql-text2api-plan.md:370,446,468` |
+| 决策点主动护栏（「已读 N 个定义却 0 执行」） | 🔴 | 纯函数 + 7 条单测已落地（`src/decision-guardrail.ts:15-43`、`tests/decision-guardrail.test.ts`），但 `shouldInjectDecisionHint`/`buildDecisionHint` 未接入 `chat.ts`；仍需接线 + 真实 BI 复跑 | 开发（高风险） | `docs/text2sql-text2api-plan.md:370,446,468` |
 | 「部分不可答要证据 + 全覆盖」强制执行 | 🔴 | 现仅靠技能文字引导，未在编排层强制 | 核心循环改动 + 用户确认 | `docs/text2sql-text2api-plan.md:469` |
-| 通用角色未设 `enforceGrounding` | 🔴 | 通用角色做数据查询时零工具数据给具体事实无拦截 | 角色配置 | `docs/agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md:87` |
+| ~~通用角色未设 `enforceGrounding`~~ | ✅ 2026-12-22 复核 | `src/chat.ts:4804` 已按「角色声明 OR 本轮有外部数据源工具」动态开启，`tests/hallucination-contract.test.ts:56-69` 锁住；角色字段本身仍 undefined 但缺口已被动态判定覆盖 | — | `docs/agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md:24,87` |
 | P1 中文枚举 / 状态原样上屏 | 🟡 | `PENDING`/`active` 等枚举无服务端映射 | 映射设计 | `docs/agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md:94` |
 | 观影助手 V0 占位 | ⏸ | 文档 only；mock catalog / 用户 API / Skill/MCP/A2A 均为占位 | 产品决策 | `docs/agent/VIEWING_ASSISTANT_AGENT.md:9,100-111,193-202` |
 | 真异步子代理编排 + mid-flight steer | ⏸ | 刻意未做；需 `runLoop` 契约改写 + 消息注入通道 | 开发 | `docs/deep-agents-plan.md:148` |
@@ -103,7 +104,7 @@
 | 出站 `REDACT_PII` 默认关闭 | 🟡 | 业务数据误报高，需业务 allowlist | `docs/BEST_PRACTICE_ALIGNMENT.md:515` |
 | `AGENT_ADMIN_TOKEN` 未配置恒等放行 | 🔴 | 开放局域网部署前必须显式配置，属部署清单项 | `docs/BEST_PRACTICE_ALIGNMENT.md:516` |
 | 目标约束层缺失 | 🔴 | 无「把本次任务目标固化、偏离即拦」的约束层 | `docs/BEST_PRACTICE_ALIGNMENT.md:518` |
-| 交互式会话工具未收窄 | 🟡 | P2 待办：全部内置工具常驻注入，需 per-run allowlist | `docs/BEST_PRACTICE_ALIGNMENT.md:105,554` |
+| 交互式会话工具收窄（前端暴露） | 🟡 | 后端 `/chat/stream` 已透传 `toolAllowlist` 并接 `chat.ts:4771-4776` 正向收窄 + 执行闸门（`tests/tool-allowlist-http.test.ts`）；**剩余**：前端 UI 未暴露该参数、默认不传仍全量注入 | `docs/BEST_PRACTICE_ALIGNMENT.md:105,554`；`docs/SECURITY.md:181` |
 | Provenance 严格模式需重登记 | 🟡 | `MCP_REQUIRE_PROVENANCE=on` 时需重新登记基线；非严格模式自动接受 | `docs/bi-metabase-todo.md:50` |
 | `with_values` 默认开启延迟 | ⚠️ | 首次取表多 ~1s，已知副作用 | `docs/bi-metabase-todo.md:52` |
 | C16/C17 CSS 下沉、队列删除/重排原子端点、图表兜底 P3-5 | 🟡 | 阶段 2 剩余项未做 | `docs/README.md:264`；`docs/engineering-optimization-review.md:202` |
@@ -136,14 +137,31 @@
 | Jev 中文置信度校准 | 🟡 | 主要可量化缺口（另有"坐席 state 未净化"为非量化已知风险），需分桶指标 + 人工抽检回流 | `docs/agent/support-jev-plan.md:126,170` |
 | 通道按 owner 归属暂缓 | ⏸ | 等登录体系上线后一起做 | `docs/agent/DEEP_AGENT_FULLCHAIN_AUDIT_2026-10-18.md:286` |
 | Prompt 缓存精细化等 P2 项 | 🟡 | 时钟取整 / 固定工具集 / 消息段断点；写操作幂等键与执行结果审计、补跑上限 | `docs/agent/DEEP_AGENT_FULLCHAIN_AUDIT_2026-10-18.md:319` |
-| 网关 / 网关型外部依赖 | 🟡 | 本地文档检索 ❌ 未做；P3 闲聊兜底 / 写参数动态语言 / 操作说明补全 | `docs/agent/ENTERPRISE_ROADMAP.md:38,136` |
+| 网关 / 网关型外部依赖 | 🟡 | 本地文档检索与知识库 RAG 问答 ✅ 已落地（`src/rag/`，`ENTERPRISE_ROADMAP.md:38,40` 已对齐）；仅剩 P3 闲聊兜底 / 写参数动态语言 / 操作说明补全 | `docs/agent/ENTERPRISE_ROADMAP.md:38,136` |
 | ~~后端可观测端点前端未接~~ | ✅ 2026-12-17 封装补齐 | 前端 `api.ts` 已补 9 个封装（spans/metrics/eval runs+summary/anomalies/autonomy/provenance/output-schema/cost/audit）+ 契约测试 `tests/observability-api.test.ts`；是否上 UI 仍属产品决策，不影响封装闭环 | `apps/web/src/api.ts`；`apps/web/tests/observability-api.test.ts` |
 | 无人值守写端到端测试缺口（2026-12-17 评估） | ⚪ 保持现状 | 现有 `unattended-confirm-gate.test.ts:54-68` 已锁核心安全语义（需确认的写被拒、不弹卡不执行）；补「只读工具能执行」的正向用例需重构共享 mock server 的响应调度，属测试基建改动、不划算，故不做 | `apps/agent-server/tests/unattended-confirm-gate.test.ts:54-68` |
 
 ## 8. 推进顺序建议
 
-1. **先解除外部阻塞**：P2-2（凭据已配置但本环境超时，需在可达网络跑 `/api/database` + `SELECT 1`）、P0-2 / B1 / B2（业务签字与管理员决策）。
+1. **先解除外部阻塞**：P2-2（超时根因已定位 `.env` 写成 `https://`，待确认后改 `http://` 并补只读冒烟）、P0-2 / B1 / B2（业务签字与管理员决策）、DBA P0 五项（`BI_HEAVY_QUERY_GUARDRAIL.md:174-176,257-269`）。
 2. **再做真实复算**：P0-3 / P0-4 / P0-5、P1-1 重跑金样，确认口径结论在真实数据上成立。
 3. **已完成的本地项**：P2-1 确定性 skill 触发 E2E、REVIEW 的 P1-6/P1-10 未执行语义、P1-3 / P1-4、BI 技能闸 S-1（均为 2026-12-16 闭环；P2-1 真机复跑仍待；BI backlog 的 P1-6 卡片后门仍开放）。
 4. **再做需评审的运行时项**：P1-5 闸门误伤、P1-6 卡片直查后门、gold SQL 静态校验层、P1 测试补齐 9 项。
 5. **最后处理文档与历史清理**：§6 全部可零风险批量处理。
+
+## 9. 2026-12-22 全量扫描补登（此前未进总清单）
+
+> 来源：全量核对 90 份 `docs/**/*.md` 的未完成标记与状态行。按「代码/护栏 / 外部阻塞 / 测试验证 / 前端」分组；均为已核实源码未落地或待验证，非重复来源。
+
+| 事项 | 状态 | 缺什么 / 阻塞 | 来源 |
+|---|---|---|---|
+| 护栏批次 1：P0-1 引擎判定、P0-2「`Code 115` 不带 SETTINGS 重试一次」、P1-11 `execute_query` 纳入 lint/SETTINGS/只读链 | 🔴 | `bi-query-settings.mjs:78`、`metabase-mcp.mjs:296,661,753` 仍无条件追加 SETTINGS；`runCard` 绕过校验（与 §1 P1-6 重叠） | `docs/agent/GUARDRAIL_REMEDIATION_ROADMAP.md:122-126`；`docs/agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md:21,56` |
+| 护栏批次 3：P1-5 `mcp__bi__` 常量化、P1-9 主循环工具调用 try/catch 防逃逸、纯小写单词类降 warn 档 | 🔴 | `src/chat.ts:1298,1315,1318,1378,3167,3840` 6 处硬编码；`scripts/sql-readonly-common.mjs:18-23,59` 仍误判 | `docs/agent/GUARDRAIL_REMEDIATION_ROADMAP.md:135-139` |
+| 输出质量批次 6：O3 服务端合计/汇总复核、O4 中文表头/枚举翻译、O1/O5 主循环流式合成轮结构判定、P1/P5/P6 排版（图表深色 `isDark()`/`support-label` 不可见/结论强调）、P2 代码高亮、P3 原始 `<a>` Tabnabbing | 🔴 | 多数为代码/前端改动；O2 `enforceGrounding` 已闭环移出 | `docs/agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md:23-33,89-131`；`docs/agent/GUARDRAIL_REMEDIATION_ROADMAP.md:151-154` |
+| SQL 质量补项：`get_field_values` 归口 `runSql`、`hasDateWindow` 限 WHERE 作用域、`MULTI_JOIN_UNBOUNDED` 描述校准 | 🟡 | 与 §1 P1-5 / §4 语法校验缺口重叠 | `docs/agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md:23-33`；`docs/agent/GUARDRAIL_REMEDIATION_ROADMAP.md:152` |
+| DBA P0 五项（Metabase 超时对齐、`metabase_user` profile、QUOTA、`max_concurrent_queries_for_user`、只读副本）+ 一周后查 `system.query_log` 固化阈值 | 🔴 | 外部运维/DBA，需线上变更 | `docs/agent/BI_HEAVY_QUERY_GUARDRAIL.md:174-176,257-269` |
+| Metabase 自身 FK 已正确定义确认 + 核对表清单产出 | 🔴 | 管理员确认（与 P0-2 FK 签字部分重叠但为额外核查动作） | `docs/agent/bi-mcp.md:63,100,116,119` |
+| 部署加固清单：`AGENT_ADMIN_TOKEN` / `NODE_ENV=production`+`MCP_ALLOWED_COMMANDS` / `MCP_UNKNOWN_TOOLS=deny` / 依赖审计与前端类型检查进非阻断 CI 等 | 🟡 | 属部署/运维落地，多为已实现开关待生产启用；与 §5 `AGENT_ADMIN_TOKEN` 重叠 | `docs/SECURITY.md:294-303` |
+| 测试缺口：M1 并发工具调用/断点恢复、A4 `construct_query` 回灌 `references`、原始 prompt 真机 e2e、分槽路由 app 级 HTTP 单测、Jev 路端到端复跑、Chrome 全清单冒烟、2.3/2.5 真实 SQL 冒烟与 `search_values` 观测 | 🟡 | 需真实模型额度 / 浏览器 / 可连通 BI；部分与 P2-2 / P2-3 重叠 | `docs/mcp-guide.md:205`；`docs/agent/bi-mcp.md:96,110,118`；`docs/write-op-safety-plan.md:513`；`docs/cross-role-restore-scoping.md:98,100`；`docs/agent-stall-incident-20261014.md:89,134`；`docs/bi-metabase-todo.md:51,67` |
+| 前端/产品 P2：todos 里程碑视图、步骤级锚点、对话区虚拟滚动、面向任意用户的分享链接、删除 5s 窗口硬刷新复活（`sendBeacon`）、`png` 图表存图、工作区并发写与配额、`run_script` 输出防污染与关 stdin | 🟡 / ⏸ | 前端/产品设计剩余项；分享链接依赖登录体系（§5 暂缓） | `docs/conversation-outline-panel-plan.md:199,231`；`docs/conversation-list-ux-plan.md:18,126,280,319`；`docs/artifact-delivery-plan.md:222,256,329,529` |
+| 批量相似请求检测、采样减量、技能面纳入全局限流（可选纵深）、SQL 硬门方案 B / A2b / A2c | 🟡 | 内网优先级低或属可选加固，与 §5 LLM04/LLM10 重叠 | `docs/BEST_PRACTICE_ALIGNMENT.md:517,522,550`；`docs/audit/dialog-reply-audit-20261019.md:251,265` |

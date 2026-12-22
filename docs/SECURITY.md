@@ -178,7 +178,7 @@ Agent 会读文件、读环境、调外部系统——回答里若带了读到�
 默认所有内置工具都注入本轮（§8.8 提供收窄方式）。两种收窄方式：
 
 - **反向剔除** `omitBuiltinTools`：划掉几个（如预警跑摘掉 `render_chart`/`export_data`）。
-- **正向 allowlist** `toolAllowlist`（2026-10-05 加入）：只给明确清单。**未传 = 不收窄**（与改动前一致）。当前仅定时任务路径通过 opts 接入；交互式会话仍全量注入（见 `BEST_PRACTICE_ALIGNMENT.md` §11.4）。
+- **正向 allowlist** `toolAllowlist`（2026-10-05 加入）：只给明确清单。**未传 = 不收窄**（与改动前一致）。定时任务路径通过 opts 接入；交互式会话 `/chat/stream` 后端已透传 body 的 `toolAllowlist`（`src/app.ts:1862,1948-1949`，`tests/tool-allowlist-http.test.ts`），但前端 UI 未暴露该参数、默认不传仍全量注入（见 `BEST_PRACTICE_ALIGNMENT.md` §11.4）。
   清单外工具既不注入，模型点名调用也**拒绝并把拒绝回灌模型**——静默丢弃会让模型以为工具坏了反复重试（Doom Loop）。
 - 定时任务已有 `mcpServers`/`mcpAllowlist`/`denyBuiltinTools`：任务级工具集以任务自身配置为准，不与对话勾选取并集（避免越权放大）。
 

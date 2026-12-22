@@ -30,14 +30,14 @@
 | 项目代码检索隔离 | ✅ | `codebaseRoot` 限定 grep/list_dir/read_file 目录 |
 | **多项目权限隔离** | ⚠️ 未做 | 谁能访问哪个项目/模块，无 ACL |
 
-### 2.2 企业知识库 ⚠️ 骨架已搭，未打通
+### 2.2 企业知识库 ⚠️ 本地 RAG 已落地，钉钉文档检索卡凭证
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | 钉钉文档搜索 | ⚠️ 骨架 | `search_dingtalk_doc` 已注册（tools.ts + mcp.ts），token 逻辑完整；**卡在凭证** |
-| 本地文档检索 | ❌ 未做 | 无向量化/语义检索；仅 `resolveLocalDoc`（读本地 md）+ `fetch_url`（白名单） |
-| 文档正文读取 | ❌ | 钉钉 `getDocContent` 标了 TODO |
-| 知识库 RAG 问答 | ❌ | 无「文档切分→向量化→语义检索→引用回复」链路 |
+| 本地文档检索 | ✅ 已落地 | `src/rag/store.ts` 词法（中文 bigram + TF-IDF）+ 可选向量双路 RRF 融合（`KB_EMBEDDING=on`，`rag/embedding.ts`），`search_knowledge` 带来源引用；文档级 ACL 已做（按登录用户 RBAC 等登录体系） |
+| 文档正文读取 | ❌ | 钉钉 `getDocContent` 标了 TODO（卡凭证） |
+| 知识库 RAG 问答 | ✅ 已落地 | 文档切分→索引→检索→引用回复链路见 `src/rag/` + `build-rag-index.mjs`（2026-08-24，详见 §3 P1） |
 
 ### 2.3 智能问法系统 ✅ 核心已实现
 

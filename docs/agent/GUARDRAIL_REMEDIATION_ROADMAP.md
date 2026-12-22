@@ -20,7 +20,7 @@
 | 未执行→黄色警告（`tool_result` 补 `executed` + 前端 `refused` 状态 + 配色） | 前端 `vue-tsc` 通过 + 浏览器复验通过 |
 | 技术债：`StepStatus` 三处定义收敛为单一来源 + `bubble.css` 重启坑固化 | `vue-tsc` 通过 |
 
-**待整改**（见第三、四节，P0/P1 多为"会出事/会静默给错数"）：护栏的**资源安全**（P0-1/2/3/5）、**判据正确性**（P1-11）、**专名护栏边角误伤**（P1-3/4、纯小写单词漏拦）。已闭环不再列入：P0-4、P1-1/2（见第四节"已修"）、P1-6、P1-10（2026-12-16 未执行语义闭环，见 `OPEN_ITEMS.md:17`）。测试覆盖已补（前端 `tool-status-mapping.test.ts`、后端 `tool-result-executed.test.ts`，2026-12-16）。
+**待整改**（见第五节，P0/P1 多为"会出事/会静默给错数"）：护栏的**资源安全**（P0-1 引擎判定、P0-2 的「`Code 115` 自动不带 SETTINGS 重试一次」子项、P1-11 卡片直查后门）、**专名护栏边角误伤**（纯小写单词降 warn 档、P1-5 `mcp__bi__` 常量化、P1-9 主循环 try/catch）、**输出质量**（批次 6）。已闭环不再列入：P0-2 主项（115/UNKNOWN_SETTING 识别）、P0-3/4/5、P1-1/2/3/4/6/7/8/10（2026-12-16 未执行语义闭环见 `OPEN_ITEMS.md:17`；P1-3/4 见 `OPEN_ITEMS.md:13`）。测试覆盖已补（前端 `tool-status-mapping.test.ts`、后端 `tool-result-executed.test.ts`，2026-12-16）。
 
 ---
 
@@ -120,7 +120,7 @@
 
 ### 批次 1：资源安全（会打挂/静默给错数，最高优先）
 - [ ] **P0-1**：`runSql` 内先取 engine，仅 ClickHouse 系才 append SETTINGS；wid 归一化上提到 `runSql` 共用
-- [x] **P0-2**：`115/UNKNOWN_SETTING` 识别已落地；自动不带 SETTINGS 重试一次仍未做（再失败回落通用）。
+- [ ] **P0-2**：`115/UNKNOWN_SETTING` 识别已落地（归因断言已锁，见 `OPEN_ITEMS.md:12`）；**剩余子项**：自动不带 SETTINGS 重试一次仍未做（再失败回落通用）。
 - [x] **P0-3**：`result_overflow_mode` 默认改 `'throw'`（已在 `bi-query-settings.mjs` 落地；`BI_CH_RESULT_OVERFLOW_MODE=break` 可还原静默截断）
 - [x] **P0-5**：`HEAVY` 正则已覆盖 `uniq\w*(?:If|Array|State|OrNull)?` 家族（含 `uniqExactIf`）。
 - [ ] **P1-11**：`execute_query` 纳入同一 lint/SETTINGS/只读校验链

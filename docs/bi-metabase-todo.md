@@ -230,8 +230,8 @@
 - [ ] **1.2** 5 张 Metabase 隐藏表是否请管理员暴露（`user_preference_actions_report` / `elt_sport_activity_guess` / `elt_sport_activity_winner` / `watch_log` / `user_watch_movie_activity_log`）：暴露后可补进 `tables` 白名单、7 例金样正常评 JoinCorrect（⏸ B1 核验：实际 8 例引用，扣掉同时引用失效表的 #74 后净 7 例）。
 - [x] **1.3** ✅（已落地：bootstrap 准入检查 + runner 跳过）引用失效表的 3 例（#338 / #179 / #74）是否退出黄金集：退出会把基线从 96 例改为 93 例，历史数字不可直接比较。
 - [x] **1.4** 口径词典 10 条已于 2026-11-13 逐条 `approved`（owner 仍为 `verify-demo` 占位，17 条 `openQuestions` 待回填；⏸ B2 核验）。原重点项（订单状态、收入单位、时区、国家维度、会员存量）均已按附录 B 定稿。
-- [ ] **1.5** 实体别名确认（第 1 项②）：IN8 / FOXA 等 ↔ 库内取值 `INGoogle5` / `FoxA` 等的对应关系，需业务确认后写进口径词典。
-- [ ] **1.6** 第 2 项：黄金集隐含范围条件（如 #64 默认看 `FoxA`、#96 过滤 `INGoogle5`）是否作为默认应用口径进词典，还是补进题目（否则评测在考"猜题"）。
+- [x] **1.5** ✅（已落地，见 B2 `:109`）：实体别名 `IN8`/`FOXA` 等 ↔ 库内取值 `INGoogle5`/`FoxA` 等已按 2026-11-13 运营后台实拉结果固化为 67 条已验证映射写进 `app_channel.valueAliases`；运行时 `search_values` 仍兜底未知取值。
+- [x] **1.6** ✅（D8 已拍板，见 B2 `:110`）：默认应用范围已进词典并 `approved`（印度板 `channelsIndia`、巴西板 `channelsBrazil`），对所有未显式写范围的问题生效；#64/#96 等卡片是否同步改写仍由卡片作者决定（并入 4.3 / `OPEN_ITEMS.md:50`）。
 
 ---
 

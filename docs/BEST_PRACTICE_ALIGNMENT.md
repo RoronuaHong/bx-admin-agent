@@ -32,7 +32,7 @@
 | LLM05 供应链漏洞 | 依赖审计、模型/插件完整性校验、SBOM | `pnpm audit` 进非阻断 CI；overrides 修传递依赖；子进程不继承凭据；MCP stdio 命令白名单（`NODE_ENV=production` 未配则拒绝连接）；来源指纹含命令、HTTP `url`、请求头哈希、本地脚本内容 | 🟡 | 开发环境白名单仍放行；未开 `MCP_REQUIRE_PROVENANCE` 时建连不拦；不哈希 `node`/`npx` 本体；子进程仍无 OS 沙箱 |
 | LLM06 敏感信息泄露 | 输出 PII 扫描脱敏；RAG 按权限过滤 | RAG 文档级 ACL（召回前过滤）；审计/trace 不落凭据；出站凭据打码；**本轮新增**可开启的 PII 打码（`REDACT_PII=on`，email/手机号/身份证/银行卡，可按类型选） | 🟡 | PII **默认关闭**（业务数据误报高）；无姓名/地址类识别（无形态可依，靠词典必然误报，不做） |
 | LLM07 不安全的插件设计 | 工具参数校验、最小权限、不执行任意 SQL | `BUILTIN_RISK` 风险登记 + 启动断言；`risk.ts`/`sql-readonly.ts` MCP 原生 SQL 只读闸（fail-closed）；`run_tool_code` 只读工具桥 | ✅ | — |
-| LLM08 过度自主 | 最小权限，只给任务需要的工具 | 工具分级（read/write/destructive）；写操作二次确认；子代理最小工具集；会话级 MCP 启用集；per-run 工具 allowlist（`toolAllowlist` 正向清单，注入即收窄、点名也被拒并回灌模型） | 🟡 | 定时任务侧 ✅；交互式会话侧 ❌（全部内置工具常驻注入，无 per-run 收窄，见 §11.4）；allowlist 未传 = 行为不变 |
+| LLM08 过度自主 | 最小权限，只给任务需要的工具 | 工具分级（read/write/destructive）；写操作二次确认；子代理最小工具集；会话级 MCP 启用集；per-run 工具 allowlist（`toolAllowlist` 正向清单，注入即收窄、点名也被拒并回灌模型） | 🟡 | 定时任务侧 ✅；交互式会话侧后端 `/chat/stream` 已接线 `toolAllowlist`（`src/app.ts:1862,1948-1949`，`tests/tool-allowlist-http.test.ts`），但前端 UI 未暴露、默认不传 = 全量常驻注入（见 §11.4） |
 | LLM09 过度依赖 | 高风险输出加验证层、标注来源与置信度 | 事后核验两阶段（抽断言 → 不回传草稿逐条判支持性）；grounding 诚实兜底；RAG 答案带来源；未取证如实说 | ✅ | — |
 | LLM10 模型窃取 | 限流、token 总量限制、批量相似请求检测 | 有 HTTP 限流（chat/login/admin）；进程级 metrics 可观测请求量；**token 总量配额**（`COST_HARD_QUOTA=on` + `DAILY_TOKEN_BUDGET` 全局池 + **本轮新增** `DAILY_TOKEN_BUDGET_PER_OWNER` 每 owner 池，防单用户烧光共享预算把其他人全挡住） | 🟡 | 配额**默认关闭**（免费链波动大，默认硬拦会误伤）且为**每实例**计数（多实例需入口层兜底）；仍**无批量相似请求检测** |
 
@@ -101,8 +101,8 @@
 | ~~**P1**~~ | ~~在线/持续评测闭环~~ | OTel「遥测作为评测反馈回路」 | ✅ **本轮已补齐**（`src/eval-online.ts`）。剩余：登录/租户与 NHI 治理——**用户 2026-10-06 明确暂不需要登录体系**，保留为已知缺口 |
 | ~~**P2**~~ | ~~SBOM~~ | LLM05 / ASI06 | ✅ **本轮已补齐**：`scripts/gen-sbom.mjs`（CycloneDX 1.5，生产依赖），实测 393 组件 / 0 未知许可证 |
 | ~~**P2**~~ | ~~通用 PII / 出站 DLP~~ | LLM06 / ASI05 | ✅ **本轮已补齐**（可开启）。剩余：姓名/地址类不做（无形态可依，词典必然误报） |
-| ~~**P2**~~ | ~~按任务（per-run）工具 allowlist~~ | LLM08 / ASI02 | ✅ **本轮已补齐**：`toolAllowlist`（正向清单，只收窄），未传入=行为不变。**仅定时任务接入；交互式会话尚未收窄（见下方「交互式会话工具收窄」）** |
-| **P2** | 交互式会话工具收窄（per-run allowlist 接入交互式） | LLM08 / ASI02 | `toolAllowlist`/`mcpAllowlist`/`denyBuiltinTools`/`omitBuiltinTools` 仅定时任务接入；**交互式会话 = 全部内置工具常驻注入 + 勾选 MCP，无 per-run 收窄**。2026 实践把「动作边界最小权限 / 工具 allowlist」列为最高杠杆控制之一 | 详见 §11.4 |
+| ~~**P2**~~ | ~~按任务（per-run）工具 allowlist~~ | LLM08 / ASI02 | ✅ **本轮已补齐**：`toolAllowlist`（正向清单，只收窄），未传入=行为不变。定时任务通过 opts 接入，交互式 `/chat/stream` 后端已透传（2026-11-23 `f92714e`）；前端 UI 未暴露，见下方 |
+| **P2** | 交互式会话工具收窄（前端暴露 per-run allowlist） | LLM08 / ASI02 | 后端已具备：`/chat/stream` body 透传 `toolAllowlist`（`src/app.ts:1862,1948-1949`）→ `chat.ts:4771-4776` 正向收窄 + 执行闸门，契约测试 `tests/tool-allowlist-http.test.ts`。**剩余**：前端 UI 未暴露该参数、默认不传 = 全部内置工具常驻注入 + 勾选 MCP。2026 实践把「动作边界最小权限 / 工具 allowlist」列为最高杠杆控制之一 | 详见 §11.4 |
 | ~~**P2**~~ | ~~记忆完整性校验~~ | ASI04 | ✅ **本轮已补齐**：内容指纹 sidecar + 逐条校验（`/chat/memory` 返回 `integrity`）。剩余：写入前用户复核确认 |
 | ~~**P2**~~ | ~~行为异常检测~~ | ASI09 | ✅ **本轮已补齐**：`src/anomaly.ts` 按 owner 建滚动基线比对（轮数/token/耗时突增、工具新颖性、未取证成串），`/chat/anomalies`。**样本不足不判**（防冷启动误报） |
 | ~~**P2**~~ | ~~OTLP 导出器~~ | OTel | ✅ **本轮已补齐**：`src/otlp.ts`，OTLP/HTTP JSON 编码，默认关闭（`OTEL_EXPORTER_OTLP_ENDPOINT` 未配则不发请求） |
@@ -551,7 +551,7 @@ tsc --noEmit 0 errors
 
 ### 11.4 缺口复核：交互式会话工具收窄（LLM08 / ASI02）
 
-2026 实践反复把「动作边界最小权限 / 工具 allowlist」列为**最高杠杆**控制。本项目 `toolAllowlist`/`mcpAllowlist`/`denyBuiltinTools`/`omitBuiltinTools` **仅定时任务接入**（`src/scheduled-*` 构造对话时传 opts）；**交互式会话 = 全部内置工具常驻注入（chat.ts 注释明确「内置工具始终注入」）+ 用户勾选 MCP，无 per-run 收窄**。即「模型自选 + 最小权限」在定时任务侧已落地，交互式侧缺失。列为 P2 待办（见 §7）。
+2026 实践反复把「动作边界最小权限 / 工具 allowlist」列为**最高杠杆**控制。本项目 `toolAllowlist`/`mcpAllowlist`/`denyBuiltinTools`/`omitBuiltinTools` 由定时任务经 opts 接入；**交互式会话侧后端已补齐**（2026-11-23 `f92714e`）：`/chat/stream` body 透传 `toolAllowlist`（`src/app.ts:1862,1948-1949`）→ `chat.ts:4771-4776` 正向收窄注入 + 多处执行闸门，契约测试 `tests/tool-allowlist-http.test.ts` 锁住。**剩余仅前端 UI 未暴露该参数**，默认不传 = 全部内置工具常驻注入 + 勾选 MCP（行为不变）。列为 P2 待办（见 §7）。
 
 ### 11.5 已对齐的强化项（2026 实践呼应）
 
