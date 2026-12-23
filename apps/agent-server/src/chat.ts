@@ -5176,16 +5176,17 @@ export async function* chatStream(
     // 取值失败（HTTP 200 但没产出可用正文、且从未向用户下发可见正文）按最佳实践换下一个
     // 可用模型重跑整轮对话，与错误码切换分开：不写冷却（模型没报错，不该被冻）、
     // 不污染 triedStatuses 的 402 全耗尽判定。护栏齐备才切换，否则就地收束。
-    // 预警任务里另有「假成功」形态：弱模型（如 glm4flash）把注入的指引整段复述成正文、
-    // 一轮都不调工具，却是 HTTP 200 有正文 → 被当成成功就地收尾，截胡了后面真正取数的
-    // 候选（实测 2026-12-23 印度客服对话量预警连续 14 期 toolCalls=0 全废）。
-    // 这类「零取数 + 复述指引」与空回复等价，换下一个候选重跑，让能取数的模型接棒。
-    const alertGuideEcho =
-      opts.unattendedConclusion === "alert" &&
-      loop.toolCallCount === 0 &&
-      looksLikeGuideEcho(loop.text, guideEchoAnchors(opts.taskGuide));
+    // 预警任务要求每期重新取数，弱模型（如 glm4flash）在超长上下文里不发起真实 tool_calls，
+    // 却 HTTP 200 有正文 → 被当成成功就地收尾，截胡后面真正取数的候选
+    // （实测 2026-12-23 印度客服对话量预警连续 14 期 toolCalls=0 全废）。
+    // 其正文形态多样：复述注入指引、把工具调用写成正文文本（伪调用）、或接地护栏作废后
+    // 改走诚实兜底 [NO_DATA]（带合法标记、ungrounded=false，文本特征一律识别不到）。
+    // 故不依赖正文措辞，直接以「预警任务 + 零工具调用」判定本候选没有取数：换下一个候选
+    // 重跑，让能取数的模型接棒；所有候选都零取数时按既有 [NO_DATA] 协议句诚实收束。
+    const alertZeroToolCall =
+      opts.unattendedConclusion === "alert" && loop.toolCallCount === 0;
     const invalidOutput = !outcome.failure && useTools
-      ? loop.invalidOutput || (alertGuideEcho ? "预警任务零取数且复述注入指引" : null)
+      ? loop.invalidOutput || (alertZeroToolCall ? "预警任务零取数" : null)
       : null;
     if (invalidOutput) {
       if (

@@ -41,7 +41,10 @@ function toolCallChunk(id: string, name: string, args: string): string {
   })}`;
 }
 
-// 第一个候选：复述指引、零工具调用、HTTP 200 有正文（假成功）。
+// 第一个候选：零工具调用、HTTP 200 有正文（假成功）。
+// - "echo"：复述注入指引；
+// - "honest"：仅写合法协议句 [NO_DATA]（接地护栏走诚实兜底，looksLikeGuideEcho 因标记短路）。
+let echoMode: "echo" | "honest" = "echo";
 const echoServer = http.createServer(async (req, res) => {
   let buf = "";
   for await (const c of req) buf += c;
@@ -52,7 +55,7 @@ const echoServer = http.createServer(async (req, res) => {
     res.end(sse([textChunk(sys.includes("只输出 DATA 或 NO_DATA") ? "NO_DATA" : "这次没有取到可核对的数据。")]));
     return;
   }
-  res.end(sse([textChunk(ECHO_TEXT)]));
+  res.end(sse([textChunk(echoMode === "honest" ? "[NO_DATA]\n这次没有取到可核对的数据，没有下结论。" : ECHO_TEXT)]));
 });
 
 // 第二个候选：真正调用取数工具并给出完整计数结论。
@@ -98,12 +101,39 @@ afterAll(async () => {
   if (fsRemoveConversation) {
     fsRemoveConversation("verify-echo-fallback");
     fsRemoveConversation("verify-conv-model");
+    fsRemoveConversation("verify-honest-fallback");
   }
   echoServer.close();
   goodServer.close();
 });
 
+test("预警任务首候选零取数但写了合法 [NO_DATA]（接地诚实兜底）→ 仍换候选重跑", async () => {
+  echoMode = "honest";
+  const before = goodToolCalls;
+  await createConversation({
+    id: "verify-honest-fallback",
+    title: "verify",
+    agentId: "support",
+    mcpServers: [],
+  });
+  const models: string[] = [];
+  for await (const ev of chatStream(
+    "verify-honest-fallback",
+    "检查印度对话量是否暴涨，超过 300 → 异常",
+    { sessionId: "sched-honest-fallback", unattendedConclusion: "alert", taskGuide: SCHEDULE_ALERT_GUIDE },
+    undefined,
+  )) {
+    if (ev.type === "model") models.push(ev.label);
+  }
+  echoMode = "echo";
+  expect(models).toContain("echo");
+  expect(models).toContain("good");
+  expect(goodToolCalls).toBeGreaterThan(before);
+  fsRemoveConversation?.("verify-honest-fallback");
+}, 30000);
+
 test("预警任务首候选复述指引零取数 → 换候选重跑，第二个候选取数并给结论", async () => {
+  echoMode = "echo";
   await createConversation({
     id: "verify-echo-fallback",
     title: "verify",
