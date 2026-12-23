@@ -40,6 +40,55 @@ export interface ScheduleAlertState {
 export const SCHEDULE_UNGROUNDED_ALERT =
   "[NO_DATA]\n这次没有取到可核对的数据，没有下结论。";
 
+/**
+ * 从注入的系统提示动态后缀里取「指引特征句」，用于识别模型把指引原样复述成回答的失败形态。
+ * 实测（弱模型 / 候选链降级）：模型把 renderTodos 块 + SCHEDULE_ALERT_GUIDE 整段抄成正文，
+ * 既没取数也没写协议标记；这类文本不含事实断言，接地分诊会按「无需外部数据」放行，
+ * 于是未取证状态为 false，最终正文里躺着一大段规则，投递旁路认不出首行标记 → 记 failed。
+ * 特征句只取服务端注入的指引本身（不是业务词），并要求命中 ≥2 条，避免误伤正常结论。
+ */
+export function guideEchoAnchors(taskGuide?: string): string[] {
+  const anchors = [
+    // renderTodos 的固定头（system-prompt.ts 注入在 taskGuide 之前）
+    "当前任务计划（由 write_todos 维护",
+    // SCHEDULE_ALERT_GUIDE / SCHEDULE_ALERT_TASK_GUIDE 的稳定片段
+    "本次是",
+    "不是周期报告）。硬性规则：",
+    "单独输出且只输出下列标记之一",
+    "不要写时间窗口、当前数量、阈值或任何条数",
+    "禁止自行换算 cron",
+    "禁止** render_chart、export_data",
+    "基于截断片段估算/外推",
+    "必须重新取数；不得沿用本对话历史轮次的结论",
+    "无 meaningful 变化时不要写长报告",
+  ];
+  if (taskGuide) {
+    anchors.push(
+      ...taskGuide
+        .split(/\r?\n/)
+        .map((line) => line.replace(/\*\*/g, "").trim())
+        .filter((line) => line.length >= 24 && !/名称：|状态：|频率：|下次执行：/.test(line))
+        .map((line) => line.slice(0, 48)),
+    );
+  }
+  return [...new Set(anchors)];
+}
+
+/**
+ * 正文是否在复述注入的指引：命中 ≥2 条特征句即认定。
+ * 含合法首行标记时直接返回 false —— 正常结论（哪怕引用了某句规则）一律尊重模型。
+ */
+export function looksLikeGuideEcho(text: string, anchors: readonly string[]): boolean {
+  if (parseAlertMarker(text)) return false;
+  const body = String(text || "").replace(/\*\*/g, "");
+  let hits = 0;
+  for (const anchor of anchors) {
+    if (anchor && body.includes(anchor)) hits += 1;
+    if (hits >= 2) return true;
+  }
+  return false;
+}
+
 /** 定时报告在同样情况下的正文。不是交互对话那句道歉，也不编数字。 */
 export const SCHEDULE_UNGROUNDED_REPORT = "这次没有取到可核对的数据，没有写结论。";
 
@@ -140,12 +189,15 @@ export function buildUnattendedConclusion(input: {
   conclusion?: "alert" | "report";
   /** 收束正文（已过角色身份护栏）。 */
   text: string;
+  /** 正文是否在复述注入的系统提示/预警指引（见 looksLikeGuideEcho），与取证失败等价处理。 */
+  guideEcho?: boolean;
 }): string {
   const body = String(input.text || "").trim();
-  if (!input.ungrounded || !input.conclusion) return body;
+  if ((!input.ungrounded && !input.guideEcho) || !input.conclusion) return body;
   if (input.conclusion === "report") return body || SCHEDULE_UNGROUNDED_REPORT;
   // 预警：首行必须是协议标记。模型按指引自己写了标记就尊重它，没写就换成确定性协议句
   // （不追加模型那句自由措辞——它是交互语境的话术，在这里只是噪音）。
+  // 复述指引的正文同样没有下结论，按 [NO_DATA] 处理，避免一大段规则进对话气泡。
   return parseAlertMarker(body) ? body : SCHEDULE_UNGROUNDED_ALERT;
 }
 

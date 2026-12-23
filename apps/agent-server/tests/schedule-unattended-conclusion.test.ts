@@ -17,6 +17,16 @@ process.env.MODEL_MOCK_CONTEXT_WINDOW = "128000";
 const PORT = 8792;
 /** 模型自由发挥的诚实兜底措辞（修复前它不会被换成协议句 → 预警正文没有首行标记）。 */
 const HONEST_TEXT = "这次没有实际取数，没法下结论。";
+/** 弱模型把注入指引原样复述成正文的失败形态（实测：任务计划块 + 硬性规则）。 */
+const ECHO_GUIDE_TEXT = [
+  "当前任务计划（由 write_todos 维护；每完成一步就更新状态，不要另起一份）：",
+  "[x] 重新取最近 60 分钟会话量（完整计数）",
+  "[x] 对照阈值 300 判定是否触发预警",
+  "本次是定时预警检查（不是周期报告）。硬性规则：",
+  "1) 正文第一行单独输出且只输出下列标记之一（方括号保留）：",
+  "2) 不要写时间窗口、当前数量、阈值或任何条数。禁止自行换算 cron。",
+  "3) 禁止 render_chart、export_data、写报告 HTML、基于截断片段估算/外推。",
+].join("\n");
 
 function textChunk(text: string): string {
   return `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}`;
@@ -31,19 +41,21 @@ const server = http.createServer(async (req, res) => {
     let buf = "";
     for await (const c of req) buf += c;
     const body = JSON.parse(buf) as { tools?: unknown[]; messages?: Array<{ content?: string }> };
+    const echoMode = String(body.messages?.at(-1)?.content || "").includes("【echo】");
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     if (!body.tools?.length) {
       // 无工具调用 = 护栏的辅助调用：分诊（DATA/NO_DATA 二选一）与诚实兜底要分开回。
       const sys = String(body.messages?.[0]?.content || "");
       if (sys.includes("只输出 DATA 或 NO_DATA")) {
-        res.end(sse([textChunk("DATA")])); // 保守方向：认定这段回答需要外部数据 → 走纠正/兜底
+        // 复述指引的文本不含事实断言，分诊按 NO_DATA 放行（ungrounded=false）—— 复现真实失败路径。
+        res.end(sse([textChunk(echoMode ? "NO_DATA" : "DATA")]));
         return;
       }
       res.end(sse([textChunk(HONEST_TEXT)]));
       return;
     }
     // 主循环：只输出正文、不调任何工具 —— 零证据收束，触发接地护栏。
-    res.end(sse([textChunk("本轮没有取到可核对的数据。")]));
+    res.end(sse([textChunk(echoMode ? ECHO_GUIDE_TEXT : "本轮没有取到可核对的数据。")]));
   } else {
     res.writeHead(404);
     res.end();
@@ -68,13 +80,13 @@ afterAll(() => {
 });
 
 /** 跑一轮无人值守对话，返回最终上屏正文与 usage 里的未取证标记。 */
-async function runUnattended(conversationId: string, conclusion: "alert" | "report") {
+async function runUnattended(conversationId: string, conclusion: "alert" | "report", echo = false) {
   await createConversation({ id: conversationId, title: "verify", agentId: "support", mcpServers: ["mock"], model: "mock" });
   const texts: string[] = [];
   let ungrounded = false;
   for await (const ev of chatStream(
     conversationId,
-    "检查一次当前情况并给出结论",
+    echo ? "检查一次当前情况并给出结论【echo】" : "检查一次当前情况并给出结论",
     { sessionId: `sched-${conversationId}`, unattendedConclusion: conclusion },
     undefined,
   )) {
@@ -99,4 +111,13 @@ test("报告任务取证失败 → 保留诚实兜底原文，且未取证状态
   // 报告没有首行标记协议：正文原样保留，由调度器按 ungrounded 记「未产出结论」。
   expect(text).toContain(HONEST_TEXT);
   expect(parseAlertMarker(text)).toBe(null);
+}, 30000);
+
+test("预警任务复述注入指引 → 正文换成 [NO_DATA] 协议句，规则不进对话气泡", async () => {
+  const { text, ungrounded } = await runUnattended("verify-sched-echo", "alert", true);
+  // 复述指引不含事实断言，接地分诊放行 → ungrounded=false，靠指引回显检测兜底。
+  expect(ungrounded).toBe(false);
+  expect(parseAlertMarker(text), `预警正文首行必须是协议标记，实际：${text}`).toBe("NO_DATA");
+  expect(text).not.toContain("硬性规则");
+  expect(text).not.toContain("当前任务计划");
 }, 30000);

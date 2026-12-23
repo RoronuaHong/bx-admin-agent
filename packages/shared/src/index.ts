@@ -261,6 +261,8 @@ type ChatEventBody =
       modelRetries?: number;
       /** 因主模型失败而切换到备用模型的次数（韧性降级）。 */
       modelFallbacks?: number;
+      /** 因「取值失败」（HTTP 200 但无可用正文、未下发可见正文）换模型的次数，与错误码 fallback 区分。 */
+      invalidOutputFallbacks?: number;
       /** 因连续失败被熔断跳过的工具调用次数。 */
       toolFusions?: number;
       /** 协议护栏拦截并纠正的次数：把工具调用写成正文文本、或用图片占位符假装出图。 */

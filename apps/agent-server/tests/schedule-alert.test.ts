@@ -21,6 +21,8 @@ import {
   formatScheduledCountFacts,
   markerFromCountText,
   parseAlertMarker,
+  guideEchoAnchors,
+  looksLikeGuideEcho,
   stampAlertMarker,
   pickNotifyPolicy,
   scheduleFinishedStatus,
@@ -472,6 +474,47 @@ test("buildUnattendedConclusion：交互对话不动正文，无人值守按状�
   expect(buildUnattendedConclusion({ ungrounded: true, conclusion: "report", text: "  " })).toBe(
     SCHEDULE_UNGROUNDED_REPORT,
   );
+});
+
+test("looksLikeGuideEcho：复述注入指引的正文被识别，正常结论不误伤", () => {
+  const anchors = guideEchoAnchors();
+  // 实测失败形态：任务计划块 + 硬性规则整段抄成正文，没有首行标记
+  const echoed = [
+    "当前任务计划（由 write_todos 维护；每完成一步就更新状态，不要另起一份）：",
+    "[x] 重新取最近 60 分钟会话量（完整计数）",
+    "[x] 对照阈值 300 判定是否触发预警",
+    "本次是定时预警检查（不是周期报告）。硬性规则：",
+    "1) 正文第一行单独输出且只输出下列标记之一（方括号保留）：",
+    "2) 不要写时间窗口、当前数量、阈值或任何条数。禁止自行换算 cron。",
+    "3) 禁止 render_chart、export_data、写报告 HTML、基于截断片段估算/外推。",
+    "- 名称：印度客服对话量预警。状态：已启用。频率：每 10 分钟执行一次。",
+  ].join("\n");
+  expect(looksLikeGuideEcho(echoed, anchors)).toBe(true);
+
+  // 正常结论：有首行标记，哪怕正文提到规则也不算复述
+  expect(looksLikeGuideEcho("[NORMAL]\n当前数量 12 条\n禁止自行换算 cron。", anchors)).toBe(false);
+  // 普通无标记回答（只命中 0~1 条特征句）：不误判
+  expect(looksLikeGuideEcho("本次是普通问答，没有暴涨。", anchors)).toBe(false);
+  expect(looksLikeGuideEcho("不要写时间窗口、当前数量、阈值或任何条数。", anchors)).toBe(false);
+});
+
+test("buildUnattendedConclusion：复述指引按 [NO_DATA] 协议句收束，不进对话气泡", () => {
+  const anchors = guideEchoAnchors();
+  const echoed = [
+    "当前任务计划（由 write_todos 维护；每完成一步就更新状态）：",
+    "[x] 重新取最近 60 分钟会话量",
+    "本次是定时预警检查（不是周期报告）。硬性规则：",
+    "不要写时间窗口、当前数量、阈值或任何条数。",
+    "禁止自行换算 cron。",
+  ].join("\n");
+  expect(looksLikeGuideEcho(echoed, anchors)).toBe(true);
+  const out = buildUnattendedConclusion({ ungrounded: false, guideEcho: true, conclusion: "alert", text: echoed });
+  expect(parseAlertMarker(out)).toBe("NO_DATA");
+  expect(out).toBe(SCHEDULE_UNGROUNDED_ALERT);
+  expect(out).not.toContain("硬性规则");
+
+  // 交互对话不受影响
+  expect(buildUnattendedConclusion({ ungrounded: false, guideEcho: true, text: echoed })).toBe(echoed);
 });
 
 test("alertNextRunAt：告警中加密到间隔的一半，平稳时回到 cron", () => {

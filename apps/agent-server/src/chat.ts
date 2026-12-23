@@ -21,6 +21,8 @@ import {
   applyScheduledCountFacts,
   deterministicAlertConclusion,
   formatScheduledCountFacts,
+  guideEchoAnchors,
+  looksLikeGuideEcho,
   markerFromCountText,
   parseAlertMarker,
   unattendedToolDenial,
@@ -469,6 +471,21 @@ const MODEL_CALL_RETRIES = Math.max(0, Number(process.env.MODEL_CALL_RETRIES || 
  */
 export function runRetryBudget(): number {
   return Math.max(0, Number(process.env.MODEL_RUN_RETRY_BUDGET || 8));
+}
+
+/**
+ * 取值失败换模型开关（`MODEL_SWITCH_ON_INVALID_OUTPUT=off` 一键回滚到旧行为）。
+ * 取值失败 = HTTP 200 但本轮没产出可用正文（空回复 / 仅 reasoning / 空回合重试用尽），
+ * 与「错误码」（402/429/5xx）分开处理：不写冷却、不污染状态码统计，
+ * 仅在未向用户下发任何正文、无写副作用、预算与次数上限内换下一个候选重跑整轮对话。
+ */
+export function invalidOutputSwitchEnabled(): boolean {
+  return (process.env.MODEL_SWITCH_ON_INVALID_OUTPUT || "on").trim().toLowerCase() !== "off";
+}
+
+/** 取值失败最多额外切换多少个候选（默认 3；最佳实践：回退链要短，避免把整条链无脑轮一遍）。 */
+export function invalidOutputSwitchMax(): number {
+  return Math.max(0, Number(process.env.MODEL_INVALID_OUTPUT_SWITCH_MAX || 3));
 }
 
 /** 没有正文、也没有工具调用。思考类模型常把话只写进 reasoning，这不算已经答完。 */
@@ -2304,6 +2321,12 @@ interface LoopOutcome {
   spentTokens: number;
   /** 本轮 write_todos 最后一次写给前端的计划。收束时用它，避免落库失败后读到旧计划盖掉新的。 */
   todos: TodoItem[] | null;
+  /**
+   * 结构化「取值失败」标记（区别于 failure 错误码、ungrounded 业务无数据）：
+   * 仅当模型 HTTP 200 但本轮未产出可用正文、且从未向用户下发过任何可见正文（text_delta）时置位。
+   * 供候选链按最佳实践换下一个可用模型重跑整轮对话；命中时不得写冷却（模型没报错）。
+   */
+  invalidOutput: string | null;
 }
 
 /** 工具循环：模型 → tool_calls → 执行（内置 / MCP / 委派）→ 回灌 → 再调用，直到结论或轮次上限。 */
@@ -2360,6 +2383,9 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
   // 最终回答文本：只有「综合轮」（不调工具、直接收束的那一轮）的文本才作为正式答案。
   // 中间轮（会调工具 / 被纠正重试）的文本属于过程叙述，不进入答案（详见下方流式缓冲）。
   let synthesisText = "";
+  // 是否已向用户下发过任何可见正文（text_delta）：一旦为 true，就不能再静默换模型重跑，
+  // 否则用户会看到两段回答拼接（最佳实践：流式已发内容后不悄悄换线）。
+  let emittedVisibleText = false;
   let failure: string | null = null;
   let clearedToolResults = 0;
   let offloadedToolResults = 0;
@@ -2814,7 +2840,10 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
               : "[chat:grounding] 分诊判定本轮回答不含需外部数据支撑的断言：放行，不作废也不兜底",
           );
           synthesisText = markSynthesis(outcome.text);
-          if (roundText) yield { type: "text_delta", text: roundText };
+          if (roundText) {
+            emittedVisibleText = true;
+            yield { type: "text_delta", text: roundText };
+          }
           traceRound();
           break;
         }
@@ -2835,7 +2864,10 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
               : "[chat:grounding] 纠正用尽，但最后一段回答不含需外部数据支撑的断言：放行",
           );
           synthesisText = markSynthesis(outcome.text);
-          if (roundText) yield { type: "text_delta", text: roundText };
+          if (roundText) {
+            emittedVisibleText = true;
+            yield { type: "text_delta", text: roundText };
+          }
           traceRound();
           break;
         }
@@ -2859,6 +2891,7 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
         spentTokens += estimateTokens(finalHonest);
         text += finalHonest;
         synthesisText = markSynthesis(finalHonest);
+        emittedVisibleText = true;
         yield { type: "text_delta", text: finalHonest };
         traceRound();
         break;
@@ -3028,7 +3061,10 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
         continue;
       }
       synthesisText = markSynthesis(outcome.text);
-      if (roundText && !canonicalAlertFacts) yield { type: "text_delta", text: roundText };
+      if (roundText && !canonicalAlertFacts) {
+        emittedVisibleText = true;
+        yield { type: "text_delta", text: roundText };
+      }
       traceRound();
       break;
     }
@@ -4073,6 +4109,14 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
   // 同工具重复峰值（P2-2 效率维度）：整个循环里单一工具被调用的最大次数。
   // 单工具 24 次换参数探查正是 2026-10-14 事故的形态——它逃过了「参数全等」的跨轮提示。
   const toolRepeatMax = toolCallCounts.size ? Math.max(...toolCallCounts.values()) : 0;
+  // 结构化「取值失败」：模型调用未报错误码、未被中止、未向用户下发任何可见正文、
+  // 且没产出任何最终答案（synthesisText 为空）——典型是 HTTP 200 空回复 / 只写 reasoning /
+  // 空回合重试用尽。注意 ungrounded 诚实兜底会 yield finalHonest 并填 synthesisText，
+  // 属「业务无数据」而非取值失败，不会被误判。
+  const invalidOutput: string | null =
+    !failure && !ctx.signal?.aborted && !emittedVisibleText && !synthesisText.trim()
+      ? "模型未产出可用正文（空回复 / 仅思考 / 无有效答案）"
+      : null;
   return {
     // 只把综合轮的文本作为答案返回；没有综合轮（失败 / 熔断 / 预算耗尽）时回退到累计文本，
     // 保证这些降级路径仍能看到已完成的部分成果。
@@ -4097,6 +4141,7 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
     countMarker,
     countReportText,
     todos: latestTodos,
+    invalidOutput,
   };
 }
 
@@ -4706,8 +4751,14 @@ export async function* chatStream(
   }
   const requestedId = String(opts.model || "").trim();
   const explicitModel = requestedId && requestedId !== "auto" ? getModel(requestedId) : null;
-  const model =
-    explicitModel || getModel(conversation?.model) || roleModel || defaultModel();
+  // 对话设置里明确点名的模型（非空且非「自动」）同样算「点名」：
+  // 定时运行不传 opts.model，若不认对话设置，用户在下拉里切到 DeepSeek-Flash 也会被
+  // auto 的「免费优先」排序盖掉（2026-12-23 实测：切了 DeepSeek 后每期仍先试 glm4flash）。
+  // 交互请求显式传 auto 时仍按自动处理（请求显式指定 > 对话设置）。
+  const conversationModel =
+    conversation?.model && conversation.model !== "auto" ? getModel(conversation.model) : null;
+  const pinnedModel = explicitModel || (requestedId === "auto" ? null : conversationModel);
+  const model = pinnedModel || roleModel || defaultModel();
   if (!model) {
     yield {
       type: "error",
@@ -4863,7 +4914,7 @@ export async function* chatStream(
   // （点名就要先用它），撞了 429 再走既有冷却。best-effort：查过就当没查，绝不影响候选链。
   // 显式重启的那一期跳过：重启入口刚清完冷却并刷新过额度缓存，这里再按预检名单冷却一遍，
   // 就还是跳过同一批模型——重启必须亲自探测，才叫「重新检查模型」。
-  if (!explicitModel && quotaPreflightEnabled() && !opts.recheckModels) {
+  if (!pinnedModel && quotaPreflightEnabled() && !opts.recheckModels) {
     try {
       const exhausted = await findExhaustedQuotaModels(allModels);
       if (exhausted.size) {
@@ -4882,11 +4933,11 @@ export async function* chatStream(
       console.warn(`[chat:model] 额度预检失败（不影响候选链）：${String((err as Error)?.message || err)}`);
     }
   }
-  const health = !explicitModel && healthOrderEnabled() ? readModelHealth() : null;
+  const health = !pinnedModel && healthOrderEnabled() ? readModelHealth() : null;
   let candidates = orderModelCandidates(
     allModels,
     model,
-    !explicitModel,
+    !pinnedModel,
     quotaCooldownUntil,
     Date.now(),
     unattended,
@@ -4940,6 +4991,8 @@ export async function* chatStream(
   let countReportText = "";
   let costTokens = 0;
   let modelFallbacks = 0;
+  // 因「取值失败」额外切换候选的次数（与错误码切换分开计数，受独立上限约束，防全链无脑轮跑）。
+  let invalidOutputFallbacks = 0;
   // 运行级重试预算（第 5 批 C3）：跨候选共享的一份总量——切模型不重置预算，
   // 否则「每个候选都能重试 N 次」叠加起来仍是重试风暴（AWS：只设最大次数防不住）。
   const runRetryBudgetState = { left: runRetryBudget() };
@@ -5120,6 +5173,37 @@ export async function* chatStream(
     // 原实现是赋值，切一次就丢一份，配额只计入最后一个候选的量——
     // 配额是成本护栏，少扣是方向性错误（实测 modelFallbacks 可达 3，实际花费可能是计入值的 2-4 倍）。
     costTokens += loop.spentTokens || 0;
+    // 取值失败（HTTP 200 但没产出可用正文、且从未向用户下发可见正文）按最佳实践换下一个
+    // 可用模型重跑整轮对话，与错误码切换分开：不写冷却（模型没报错，不该被冻）、
+    // 不污染 triedStatuses 的 402 全耗尽判定。护栏齐备才切换，否则就地收束。
+    // 预警任务里另有「假成功」形态：弱模型（如 glm4flash）把注入的指引整段复述成正文、
+    // 一轮都不调工具，却是 HTTP 200 有正文 → 被当成成功就地收尾，截胡了后面真正取数的
+    // 候选（实测 2026-12-23 印度客服对话量预警连续 14 期 toolCalls=0 全废）。
+    // 这类「零取数 + 复述指引」与空回复等价，换下一个候选重跑，让能取数的模型接棒。
+    const alertGuideEcho =
+      opts.unattendedConclusion === "alert" &&
+      loop.toolCallCount === 0 &&
+      looksLikeGuideEcho(loop.text, guideEchoAnchors(opts.taskGuide));
+    const invalidOutput = !outcome.failure && useTools
+      ? loop.invalidOutput || (alertGuideEcho ? "预警任务零取数且复述注入指引" : null)
+      : null;
+    if (invalidOutput) {
+      if (
+        invalidOutputSwitchEnabled() &&
+        sideEffects === 0 &&
+        !signal?.aborted &&
+        runRetryBudgetState.left > 0 &&
+        invalidOutputFallbacks < invalidOutputSwitchMax()
+      ) {
+        invalidOutputFallbacks += 1;
+        modelFallbacks += 1;
+        console.log(`[chat:fallback] model ${m.label} invalid output (${invalidOutput}); trying next candidate`);
+        continue;
+      }
+      // 护栏不满足（开关关闭 / 切换上限 / 预算耗尽 / 已有写副作用）：就地收束，不写冷却。
+      failure = invalidOutput;
+      break;
+    }
     if (!outcome.failure) {
       // 成功必须清掉前序候选残留的 failure：否则第一个模型的 402 会阴魂不散地
       // 给成功结果拼上「⚠️ 生成中断」尾巴（实测 kimi26 402 → 后续候选成功仍带中断提示）。
@@ -5172,7 +5256,7 @@ export async function* chatStream(
     // 本轮成功 / 已中止 / 已有写副作用 → 收束，不做重检（写副作用重跑会重复写）。
     if (!failure || signal?.aborted || sideEffects > 0) break;
     // 用户点名模型不做重检：点名就是要用它，失败按既有候选链处理。
-    if (explicitModel || !catalogDiscoveryEnabled()) break;
+    if (pinnedModel || !catalogDiscoveryEnabled()) break;
   }
 
   // 所有候选都因同一状态码失败？典型是账号额度/余额整体耗尽（连付费模型都 402）。
@@ -5215,6 +5299,7 @@ export async function* chatStream(
     toolCalls,
     modelRetries,
     modelFallbacks,
+    invalidOutputFallbacks,
     toolFusions,
     pseudoCallRetries,
     groundingRetries,
@@ -5293,9 +5378,19 @@ export async function* chatStream(
   // 按状态判定，不比对措辞：这段是模型写的诚实兜底，措辞每期都可能不同。
   // 出站最后一道过滤（OWASP ASI05 / LLM06）：Agent 会读文件、读环境、调外部系统，
   // 回答里若带了读到的密钥形态内容，打码后再给用户与落库（真正的防线是子进程不继承凭据）。
+  // 弱模型/候选链降级时会把注入的系统提示（任务计划 + 预警硬性规则）整段复述成正文：
+  // 这类文本不含事实断言，接地分诊按「无需外部数据」放行，ungrounded=false。
+  // 检测指引特征句，与取证失败等价按 [NO_DATA] 协议句收束，避免一大段规则进对话气泡。
+  const guideEcho =
+    opts.unattendedConclusion === "alert" &&
+    looksLikeGuideEcho(withFacts, guideEchoAnchors(opts.taskGuide));
   const concluded =
-    buildUnattendedConclusion({ ungrounded, conclusion: opts.unattendedConclusion, text: withFacts }) ||
-    (ungrounded ? UNGROUNDED_REPLY : "");
+    buildUnattendedConclusion({
+      ungrounded,
+      guideEcho,
+      conclusion: opts.unattendedConclusion,
+      text: withFacts,
+    }) || (ungrounded ? UNGROUNDED_REPLY : "");
   // 预警计数已确定时，服务端结论优先于通用兜底句；覆盖看门狗竞态（终稿 text 事件被丢弃）
   // 与「模型只写 reasoning、正文为空」两种实测形态。没有可核对事实时仍走下面的诚实兜底。
   const forcedAlert =
