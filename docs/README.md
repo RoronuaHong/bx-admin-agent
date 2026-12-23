@@ -172,7 +172,7 @@
 ### [BEST_PRACTICE_ALIGNMENT.md](./BEST_PRACTICE_ALIGNMENT.md)
 - **定位**：功能与业界最佳实践（OWASP LLM/ASI/Agentic Skills、OTel GenAI、Anthropic 等）逐条对照的**缺口清单 SSOT**。
 - **关联**：安全细节见 `SECURITY.md`；各维度设计见 `agent-infrastructure.md`。
-- **状态**：✅ 现行。
+- **状态**：✅ 现行。§12（2026-12-23）另登记「企业生产级基建标准」六模块 + 十二难点的差距与风险矩阵 + §12.5 按风险×必要性的补齐优先级（结论：单机生产可用、未达多租户平台；补齐项用户明确暂不实施，仅作风险登记与排期建议）。
 
 ### [DELIVERABLE_GUARDRAILS.md](./DELIVERABLE_GUARDRAILS.md)
 - **定位**：所有「产出可下载/可查看文件」内置工具的统一护栏基线，由 `artifact-delivery-plan.md` §11 提炼复用。
