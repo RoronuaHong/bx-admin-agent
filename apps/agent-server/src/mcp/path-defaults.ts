@@ -68,3 +68,28 @@ export function annotateMcpToolSpec(input: {
   const description = input.description.includes(hint) ? input.description : `${input.description}\n${hint}`;
   return { description, parameters };
 }
+
+/**
+ * 精简「注入给模型看」的 MCP 工具参数 schema：删掉对模型选参无用、纯校验/展示的元数据
+ * （`additionalProperties`、`title`、`$schema`），以及 description 里把 `pattern` 正则原文
+ * 再抄一遍的尾巴（"Pattern should be followed - (...)"）。type/properties/required/items/
+ * enum/const/pattern/description/default 等选参必需字段一律保留。
+ *
+ * 只作用于模型看到的 ToolSpec；实际调用校验走 MCP hub 的原始 inputSchema、
+ * 参数收口走 argsWithinToolSchema（只认 type/properties），故这是无损精简，不改变任何行为。
+ * 实测 27 个 zoho-salesiq 工具 schema 省约 19% tokens，且每轮都会重复发送。
+ */
+export function compactToolSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(compactToolSchema);
+  if (!node || typeof node !== "object") return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (key === "additionalProperties" || key === "title" || key === "$schema") continue;
+    if (key === "description" && typeof value === "string") {
+      out[key] = value.replace(/\s*\.?\s*Pattern should be followed\s*-[\s\S]*$/i, "").trim();
+    } else {
+      out[key] = compactToolSchema(value);
+    }
+  }
+  return out;
+}

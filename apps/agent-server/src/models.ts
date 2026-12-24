@@ -182,6 +182,25 @@ function anthropicSystem(opts: CallOptions): string | Array<Record<string, unkno
   return blocks;
 }
 
+/**
+ * Anthropic 工具缓存（官方 prompt caching 最佳实践）：给最后一个工具加 `cache_control: ephemeral`，
+ * 使 system 稳定段 + 全部工具定义合成**同一个可缓存前缀**，跨轮复用（工具定义占 ~9k tokens，
+ * 每轮重发正是 token 开销的大头）。工具列表为空时不打标记。
+ */
+function anthropicTools(opts: CallOptions): Array<Record<string, unknown>> | undefined {
+  if (!hasTools(opts) || !(opts.tools || []).length) return undefined;
+  const tools: Array<Record<string, unknown>> = (opts.tools || []).map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    input_schema: tool.parameters,
+  }));
+  tools[tools.length - 1] = {
+    ...tools[tools.length - 1],
+    cache_control: { type: "ephemeral" },
+  };
+  return tools;
+}
+
 // ---- 多 key 轮询与限流重试 ----
 // 模块级计数器：跨请求轮询均匀分布 key（Node 单线程事件循环，无并发安全风险）。
 let keyRotationCounter = 0;
@@ -373,6 +392,7 @@ async function callAnthropic(
   const base = model.baseUrl.replace(/\/+$/, "");
   const messages = toAnthropicMessages(model, turns, images);
   const system = anthropicSystem(opts);
+  const tools = anthropicTools(opts);
   // 扩展思考：开启后模型先产出 thinking 块再产出正文；thinking 块不计入最终回复正文。
   const budget = anthropicThinkingBudget(model);
   const body: Record<string, unknown> = {
@@ -384,13 +404,9 @@ async function callAnthropic(
     ...(budget ? { thinking: { type: "enabled", budget_tokens: budget } } : {}),
     ...(system ? { system } : {}),
     messages,
-    ...(hasTools(opts)
+    ...(tools
       ? {
-          tools: (opts.tools || []).map((tool) => ({
-            name: tool.name,
-            description: tool.description,
-            input_schema: tool.parameters,
-          })),
+          tools,
           tool_choice: { type: opts.toolChoice || "auto" },
         }
       : {}),
@@ -775,6 +791,16 @@ async function callOpenAi(
         function: { name: tool.name, description: tool.description, parameters: tool.parameters },
       }))
     : [];
+  // 显式 prompt-cache 标记（仅对实测透传该字段的端点开启，见 ModelEntry.promptCache）：
+  // system 稳定段 + 工具定义合成一个可缓存前缀，跨轮命中，避免每轮重复计费。
+  if (model.promptCache) {
+    if (functionTools.length) {
+      functionTools[functionTools.length - 1] = {
+        ...functionTools[functionTools.length - 1],
+        cache_control: { type: "ephemeral" },
+      };
+    }
+  }
 
   /**
    * 组装并按当前口径发一次请求。抽成函数是为了「学习型自愈」能原样重发：
@@ -788,8 +814,22 @@ async function callOpenAi(
     // 于是每次调用仍照带该字段、每次都白打 400。故省略必须是「默认行为」，自愈只是首次的触发点。
     omitTemperature = !temperatureSupported(model),
   ): Promise<Response> => {
+    // promptCache 只给**稳定段**打 cache_control：动态段含每轮变化的 Unix 毫秒时间戳，
+    // 若和稳定段一起打标，缓存前缀每轮都被击穿、永远无法命中（与 anthropicSystem 同口径）。
+    const systemMessage = system
+      ? model.promptCache && opts.systemParts
+        ? (() => {
+            const guide = chatGuideSystem();
+            const stable = [guide, opts.systemParts.stable].filter((x) => x && x.trim()).join("\n\n");
+            const blocks: Array<Record<string, unknown>> = [];
+            if (stable) blocks.push({ type: "text", text: stable, cache_control: { type: "ephemeral" } });
+            if (opts.systemParts.dynamic) blocks.push({ type: "text", text: opts.systemParts.dynamic });
+            return blocks.length ? [{ role: "system", content: blocks }] : [];
+          })()
+        : [{ role: "system", content: system }]
+      : [];
     const messages: Array<Record<string, unknown>> = [
-      ...(system ? [{ role: "system", content: system }] : []),
+      ...systemMessage,
       ...toOpenAiMessages(model, turns, images, withReasoningReplay),
     ];
     // 温度：仅内部判定型调用显式给 0（见 CallOptions.temperature 注释）。实测 TokenHub 部分端点

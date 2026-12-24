@@ -56,6 +56,14 @@ describe("verifyNumericConsistency - L1 跨源总数", () => {
     });
     expect(out).toHaveLength(0);
   });
+
+  it("证据多来源各带总数、回答命中其一 → 不误报（原实现拿第一个比，每期假阳性）", () => {
+    const out = verifyNumericConsistency({
+      evidence: "【来源 A】\n共 100 条\n【来源 B】\n共 5 条",
+      answer: "本期共 100 条记录，其中异常 5 条。",
+    });
+    expect(out).toHaveLength(0);
+  });
 });
 
 describe("verifyNumericConsistency - L2 自洽求和", () => {
@@ -82,6 +90,33 @@ describe("verifyNumericConsistency - L2 自洽求和", () => {
       answer: "华东: 420\n华北: 310",
     });
     expect(out).toHaveLength(0);
+  });
+
+  it("定时预警正文含日期/时间、合计与当前数量同值 → 不误报（实测每期多跑一轮回灌的根因）", () => {
+    const realAlert = [
+      "[NORMAL]",
+      "- 时间窗口：2026-12-24 10:00 至 2026-12-24 11:00（Asia/Shanghai）",
+      "- 当前数量：16（2026-12-24 10:00 为 3，2026-12-24 11:00 为 13），计数完整",
+      "- 阈值：超过 300；合计 16，未破线",
+      "- 名称：印度客服对话量预警。状态：已启用。频率：每 10 分钟执行一次。",
+    ].join("\n");
+    expect(verifyNumericConsistency({ evidence: "共 16 条", answer: realAlert })).toHaveLength(0);
+  });
+
+  it("斜杠/点分日期同样不当分项", () => {
+    const out = verifyNumericConsistency({
+      evidence: "共 16 条",
+      answer: "时间窗口：2026/12/24 至 2026.12.25\n当前数量：16\n合计 16，未破线",
+    });
+    expect(out).toHaveLength(0);
+  });
+
+  it("真实分项求和不等于合计仍然报", () => {
+    const out = verifyNumericConsistency({
+      evidence: "",
+      answer: "时间窗口：2026-12-24 10:00 至 11:00\n华东: 420\n华北: 310\n华南: 280\n合计: 800",
+    });
+    expect(out.some((m) => m.includes("1010") && m.includes("800"))).toBe(true);
   });
 });
 

@@ -29,6 +29,13 @@ export interface ModelEntry {
    * （`MODEL_<ID>_DISABLE_THINKING=true`）。端点不接受该字段时由 models.ts 运行时学习后省略重发。
    */
   disableThinking?: boolean;
+  /**
+   * OpenAI 兼容端点是否显式打 prompt-cache 标记（`cache_control: ephemeral`）。
+   * 默认 false：多数 OpenAI 兼容网关会拒收未知字段（直接 400），且 DeepSeek / OpenRouter 等
+   * 对支持的模型已做自动前缀缓存，无需标记。只对实测确认透传该字段的端点显式开启
+   * （`MODEL_<ID>_PROMPT_CACHE=true`）。Anthropic 通道始终按官方最佳实践打标记，不受此开关影响。
+   */
+  promptCache?: boolean;
 }
 
 export function listModels(): ModelEntry[] {
@@ -74,6 +81,7 @@ export function listModels(): ModelEntry[] {
       ),
       // 未配置 = false（主对话保留端点默认行为，只由调用方 opts 显式关思考）。
       disableThinking: /^(1|true|yes|on)$/i.test((process.env[`${prefix}DISABLE_THINKING`] || "").trim()),
+      promptCache: /^(1|true|yes|on)$/i.test((process.env[`${prefix}PROMPT_CACHE`] || "").trim()),
     });
   }
   return entries;

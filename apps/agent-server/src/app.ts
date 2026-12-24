@@ -158,6 +158,7 @@ import {
   pickNotifyPolicy,
   pickPurpose,
   SCHEDULE_ALERT_GUIDE,
+  SCHEDULE_ALLOWED_BUILTINS,
   SCHEDULE_DENIED_BUILTINS,
   unattendedDenySentence,
   scheduleFinishedStatus,
@@ -2605,10 +2606,16 @@ export function createApp() {
     // 同一份清单两处用：既从工具 schema 里摘掉（模型看不到就不会点），
     // 又在执行层兜底拒绝（模型若仍点名）——拒绝原因会记进本期运行记录。
     const deniedTools = [...SCHEDULE_DENIED_BUILTINS, ...(onAlert ? ["render_chart", "export_data"] : [])];
+    // 正向最小权限白名单：只把定时任务真正需要的内置工具注入 schema（每轮省约 5000 tokens），
+    // 不注入 = 模型看不到也不会点，点名调用也被 allowBuiltins 拒绝。
+    // 叠 deniedTools 后预警运行自动去掉 render_chart / export_data。
+    const deniedSet = new Set(deniedTools);
+    const allowedBuiltins = SCHEDULE_ALLOWED_BUILTINS.filter((name) => !deniedSet.has(name));
     try {
       await consumeTask(task, {
         ownerKey: schedule.ownerKey,
         mcpServers: live.mcpServers,
+        toolAllowlist: allowedBuiltins,
         // 预警要少轮次：列表截断后容易陷入「再取一页 / 再 parse」空转（实测 30+ 步、数分钟）。
         maxRounds: onAlert
           ? Math.min(SCHEDULE_MAX_TOOL_ROUNDS, Math.max(1, Number(process.env.MCP_SCHEDULE_ALERT_MAX_TOOL_ROUNDS) || 12))

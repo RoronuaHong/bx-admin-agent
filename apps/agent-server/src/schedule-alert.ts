@@ -606,6 +606,27 @@ export const SCHEDULE_DENIED_BUILTINS = [
   "save_memory",
 ] as const;
 
+/**
+ * 无人值守运行的最小权限内置工具白名单（OWASP LLM08 / Anthropic「工具最小化」最佳实践）。
+ * 定时任务的取数靠 MCP 工具，内置侧只需要「工作区暂存 + 计数 + 计划 + 记忆/技能只读 + 报告出图导出」。
+ * 正向清单替代「全量注入再划掉几个」：其余工具（子代理 task、代码桥 run_tool_code、图片生成、
+ * 改任务、删文件、跑命令、写记忆、澄清等）既不进 schema（每轮省下约 5000 tokens），点名调用也被拒绝。
+ * 预警运行再叠 deniedTools 摘掉 render_chart / export_data（见 app.ts 的 deniedTools）。
+ */
+export const SCHEDULE_ALLOWED_BUILTINS = [
+  "fs_write",
+  "fs_read",
+  "fs_glob",
+  "fs_grep",
+  "fs_ls",
+  "write_todos",
+  "count_list_by_time",
+  "recall_memory",
+  "read_skill",
+  "render_chart",
+  "export_data",
+] as const;
+
 /** 写进系统提示的拒绝句。工具名只从上面的清单来，避免提示和执行闸各写一份。 */
 export function unattendedDenySentence(): string {
   return `无人值守不允许调用 ${SCHEDULE_DENIED_BUILTINS.join("、")}；若仍调用，会被拒绝并记入本期记录。`;

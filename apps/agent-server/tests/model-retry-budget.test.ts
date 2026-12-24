@@ -109,3 +109,24 @@ test("预算=8（默认）：每个候选仍可按每轮上限重试（预算不
   expect(calls.mocka).toBe(3);
   expect(calls.mockb).toBe(3);
 }, 60000);
+
+test("免费档模型轮内不原地重试：失败立刻交候选链，省共享日额度", async () => {
+  calls.mocka = 0;
+  calls.mockb = 0;
+  const savedBudget = process.env.MODEL_RUN_RETRY_BUDGET;
+  const savedLabel = process.env.MODEL_MOCKA_LABEL;
+  process.env.MODEL_RUN_RETRY_BUDGET = "8";
+  process.env.MODEL_MOCKA_LABEL = "MockA(OR免费)"; // 标记为免费档
+  try {
+    await run("rb-free-tier");
+  } finally {
+    if (savedBudget === undefined) delete process.env.MODEL_RUN_RETRY_BUDGET;
+    else process.env.MODEL_RUN_RETRY_BUDGET = savedBudget;
+    if (savedLabel === undefined) delete process.env.MODEL_MOCKA_LABEL;
+    else process.env.MODEL_MOCKA_LABEL = savedLabel;
+  }
+  // mocka 免费档：瞬时失败不原地重试，只打 1 次就交给候选链。
+  expect(calls.mocka, "免费档不烧重复额度").toBe(1);
+  // mockb 付费兜底：不受影响，仍按 MODEL_CALL_RETRIES=2 重试到 3 次。
+  expect(calls.mockb, "付费兜底行为不变").toBe(3);
+}, 60000);

@@ -59,7 +59,7 @@ import { classifyToolFailure, KIND_LABEL, ToolHealthWindow, type ToolErrorKind }
 import { repeatBudgetNotice, repeatBudgetStop, repeatEscalation, repeatStopNotice, forceSynthesisByToolCallTotal, REPEAT_STOP_AFTER } from "./repeat-budget.js";
 import { callMcpTool, collectToolsDetailed, type McpToolInfo } from "./mcp/hub.js";
 import { getServer, loadServers } from "./mcp/config.js";
-import { annotateMcpToolSpec, applyPathDefaults, pathDefaultsForTool } from "./mcp/path-defaults.js";
+import { annotateMcpToolSpec, applyPathDefaults, compactToolSchema, pathDefaultsForTool } from "./mcp/path-defaults.js";
 import { confirmIgnoresFullAccess, isHardDenied, resolveToolRisk, subagentMayExecute, verdictNeedsConfirm } from "./risk.js";
 import { classifyRecall, orderByRecallCost } from "./tool-result-governance.js";
 import type { ToolHandle } from "./session.js";
@@ -459,6 +459,17 @@ const GROUNDING_NUMERIC_VERIFY = (process.env.GROUNDING_NUMERIC_VERIFY || "on").
 // 循环内层瞬时重试：某轮模型调用遇 SSE 断流 / 超时 / 限流等瞬态错误时重试，
 // 不累加失败文本、对用户透明。4xx 等永久错误（401/402/400）不重试。
 const MODEL_CALL_RETRIES = Math.max(0, Number(process.env.MODEL_CALL_RETRIES || 2));
+/**
+ * 免费档模型的轮内原地瞬时重试次数（默认 0）。
+ * 免费日额度是 key 级共享的稀缺池（OpenRouter 仅 50 req/天），同一免费模型超时/断流后
+ * 原地重试 2 次 = 一次对话烧 3 次额度 + 3×180s=9 分钟，还把下一期定时任务挤掉
+ * （2026-12-24 实测：08:10 与 09:00 两期各有 3 次 180s 超时，1 小时打光 50 次）。
+ * 免费模型失败应直接交给候选链切到付费兜底，而不是在同一台已卡住的免费模型上死磕：
+ * 既保持「免费优先、付费兜底」的排序不变，又不错耗共享日额度；付费模型仍按 MODEL_CALL_RETRIES 重试。
+ */
+export function freeTierCallRetries(): number {
+  return Math.max(0, Number(process.env.MODEL_FREE_CALL_RETRIES || 0));
+}
 
 /**
  * 运行级重试预算（第 5 批 C3，对标 AWS《Timeouts, Retries, and Backoff with Jitter》
@@ -1418,7 +1429,7 @@ export function mcpToolSpec(tool: McpToolInfo): ToolSpec {
   });
   const description =
     tool.serverId === "bi" ? `${OWN_BUSINESS_TOOL_SCOPE}${presented.description}` : presented.description;
-  return { name: tool.name, description, parameters: presented.parameters };
+  return { name: tool.name, description, parameters: compactToolSchema(presented.parameters) as Record<string, unknown> };
 }
 
 export function selectMcpToolSpecs(tools: McpToolInfo[]): { specs: ToolSpec[]; droppedServers: string[] } {
@@ -2640,6 +2651,8 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
     // 4xx 等永久错误不重试。重试对用户透明（不累加失败文本，成功后才计入 text）。
     // 运行级重试预算（第 5 批 C3）的告警哨：每轮最多提醒一次，避免循环内刷屏。
     let budgetWarned = false;
+    // 免费模型轮内不原地重试（见 freeTierCallRetries）：失败立刻交候选链切付费兜底，省共享日额度。
+    const maxCallRetries = isFreeTierModel(ctx.model) ? freeTierCallRetries() : MODEL_CALL_RETRIES;
     // 重试预算（第 5 批 C3）：整个 run 的总量管制，跨候选共享（ctx.retryBudget 由 chatStream 创建）。
     // 每轮次数上限管「这一轮最多重试几次」，预算管「整个 run 最多重试几次」——两层都要过。
     // 第 8 批：同一个回调也交给 models.ts 的 key 轮换 —— 换 key 也是一次重试；
@@ -2723,18 +2736,18 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
         // 没有正文也没有工具调用，不算答完。思考类模型经常只写 reasoning，正文是空的；
         // 直接收束就会落成「生成未产出内容」。用同一份重试预算再要一次正文。
         const emptyRound = isBlankAnswerRound(outcome.text, outcome.toolCalls.length);
-        if (emptyRound && callAttempt < MODEL_CALL_RETRIES && canRetry()) {
+        if (emptyRound && callAttempt < maxCallRetries && canRetry()) {
           callAttempt += 1;
           modelRetries += 1;
-          console.log(`[chat:retry] 模型返回空回合，重试 ${callAttempt}/${MODEL_CALL_RETRIES}`);
+          console.log(`[chat:retry] 模型返回空回合，重试 ${callAttempt}/${maxCallRetries}`);
           continue;
         }
         break;
       }
-      if (callAttempt < MODEL_CALL_RETRIES && isTransientModelError(outcome.failure) && canRetry()) {
+      if (callAttempt < maxCallRetries && isTransientModelError(outcome.failure) && canRetry()) {
         callAttempt += 1;
         modelRetries += 1;
-        console.log(`[chat:retry] 模型调用瞬时失败，重试 ${callAttempt}/${MODEL_CALL_RETRIES}：${outcome.failure}`);
+        console.log(`[chat:retry] 模型调用瞬时失败，重试 ${callAttempt}/${maxCallRetries}：${outcome.failure}`);
         continue;
       }
       break;
@@ -4823,7 +4836,11 @@ export async function* chatStream(
     ? new Set(opts.toolAllowlist.map((name) => String(name || "").trim()).filter(Boolean))
     : null;
   const builtinSpecs = builtinToolSpecs({ toolSearch }).filter(
-    (spec) => !omitBuiltins.has(spec.name) && (!allowBuiltins || allowBuiltins.has(spec.name)),
+    (spec) =>
+      !omitBuiltins.has(spec.name) &&
+      // 按需加载模式下 search_tools 是加载 MCP schemas 的唯一入口：正向白名单也必须放行它，
+      // 否则「白名单 + ToolSearch」组合会让定时任务看不到任何未预载的 MCP 工具。
+      (toolSearch && spec.name === TOOL_SEARCH_NAME ? true : (!allowBuiltins || allowBuiltins.has(spec.name))),
   );
   // 渐进式自主（P2 / ASI08）：按近期质量**只向下收紧**轮次预算。
   // 不实现「表现好就自动放开确认/权限」——在线评测是规则分，可被「少调工具」刷高，

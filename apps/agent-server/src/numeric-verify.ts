@@ -64,30 +64,40 @@ export function extractTotalClaims(text: string): TotalClaim[] {
 function verifyCrossSource(evidence: string, answer: string): string[] {
   const evTotals = extractTotalClaims(evidence);
   if (evTotals.length === 0) return []; // 工具未声明总数 → 跳过，避免分页误报
-  const anTotals = extractTotalClaims(answer);
+  const text = String(answer || "");
+  const anTotals = extractTotalClaims(text);
   const out: string[] = [];
-  for (const ev of evTotals) {
-    const matched = anTotals.find((a) => a.unit === ev.unit);
-    if (matched && matched.value !== ev.value) {
-      out.push(
-        `工具返回共 ${ev.value}${ev.unit}，但回答写的是 ${matched.value}${matched.unit}，两者不一致`,
-      );
-    }
+  for (const unit of new Set(evTotals.map((t) => t.unit))) {
+    const evValues = new Set(evTotals.filter((t) => t.unit === unit).map((t) => t.value));
+    const anValues = anTotals.filter((t) => t.unit === unit);
+    if (!anValues.length) continue;
+    // 回答里同单位总数只要有一个与证据相符即视为一致；只有全部不符才报。
+    // 避免「多来源各带总数」或「回答同时引用多个口径」时用第一个就误判（实测每期假阳性回灌的成因之一）。
+    if (anValues.some((a) => evValues.has(a.value))) continue;
+    out.push(
+      `工具返回共 ${[...evValues].join("、")}${unit}，但回答写的是 ${anValues.map((a) => a.value).join("、")}${unit}，两者不一致`,
+    );
   }
   return out;
 }
 
 /** L2：回答内「分项求和」是否等于「合计声明」。结构不明显则跳过（宁缺毋滥）。 */
 function verifySelfSum(answer: string): string[] {
-  const sumMatch = String(answer || "").match(SUM_RE);
+  const text = String(answer || "");
+  const sumMatch = text.match(SUM_RE);
   if (!sumMatch) return [];
   const total = parseNum(sumMatch[2]);
   const parts: number[] = [];
-  for (const m of answer.matchAll(PART_RE)) {
+  for (const m of text.matchAll(PART_RE)) {
     const label = m[1].trim();
     if (AGG_KEYWORDS.some((k) => label.includes(k))) continue; // 排除合计行本身
+    // 数字后紧跟 `-` / `/` / `.` / `:` + 数字 = 日期或时间的一部分（如「时间窗口：2026-12-24」），
+    // 不是分项求和项。实测定时预警正文里的年份 2026 曾被当成分项，导致每期假阳性回灌复核。
+    if (/^[-/:]\d|^\.\d/.test(text.slice(m.index + m[0].length))) continue;
     const v = parseNum(m[2]);
-    if (Number.isFinite(v)) parts.push(v);
+    if (!Number.isFinite(v)) continue;
+    if (v === total) continue; // 与合计同值的「分项」实为合计声明本身（如「当前数量：16」对应「合计 16」）
+    parts.push(v);
   }
   if (parts.length < 2) return []; // 少于两项无法构成「分项 + 合计」
   const sum = parts.reduce((a, b) => a + b, 0);
