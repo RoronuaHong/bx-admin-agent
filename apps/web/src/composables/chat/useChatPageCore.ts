@@ -1904,8 +1904,6 @@ const {
   deviceLocale,
   uiLocale,
   tx,
-  nextSeq: () => ++seq,
-  queueScroll: (force) => queueScroll(force),
 });
 
 const {

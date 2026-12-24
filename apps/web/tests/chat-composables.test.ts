@@ -150,8 +150,6 @@ function makeModelSettings(
     deviceLocale: ref("zh"),
     uiLocale: ref("zh"),
     tx: noopTx,
-    nextSeq: (() => { let n = 0; return () => ++n; })(),
-    queueScroll: () => undefined,
     ...injected,
   });
 }
@@ -207,6 +205,22 @@ describe("useChatModelSettings（T1 安全网）", () => {
     expect(api.modelId.value).toBe("gone-model"); // 未加载完不误判
     api.modelsLoaded.value = true;
     expect(api.modelId.value).toBe("auto"); // 加载后失效回落自动
+  });
+
+  it("saveModelChoice：模型切换提示走短暂 hint，不写入 notice 气泡", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+    const state = makeState();
+    const api = makeModelSettings(state);
+    api.models.value = [
+      { id: "auto", label: "自动", vision: "none" },
+      { id: "ds4flash0731", label: "DeepSeek-Flash", vision: "none" },
+    ] as never;
+    api.modelsLoaded.value = true;
+    await api.saveModelChoice("ds4flash0731");
+    expect(state.bubbles.some((b) => b.role === "notice")).toBe(false);
+    expect(api.modelSwitchHint.value).toContain("模型已从 自动 更改为 DeepSeek-Flash");
+    api.disposeSettingsErrorTimer();
+    expect(api.modelSwitchHint.value).toBeTruthy(); // dispose 清定时器，不误清当前提示
   });
 });
 

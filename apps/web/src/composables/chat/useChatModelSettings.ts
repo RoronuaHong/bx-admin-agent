@@ -1,4 +1,4 @@
-import { computed, nextTick, ref, type ComputedRef, type Ref } from "vue";
+import { computed, ref, type ComputedRef, type Ref } from "vue";
 import {
   MODEL_AUTO_ID,
   getApiErrorToken,
@@ -20,10 +20,6 @@ export interface ChatModelSettingsOptions {
   deviceLocale: Ref<UiLocale>;
   uiLocale: Ref<UiLocale>;
   tx: Tx;
-  /** 与全局气泡计数器共用；只在用户操作时调用，setup 同步阶段不触发。 */
-  nextSeq: () => number;
-  /** 强制回底薄代理（来自 threadScroll；注入回调以消解初始化顺序）。 */
-  queueScroll: (force?: boolean) => void;
 }
 
 /**
@@ -40,8 +36,6 @@ export function useChatModelSettings(options: ChatModelSettingsOptions) {
     deviceLocale,
     uiLocale,
     tx,
-    nextSeq,
-    queueScroll,
   } = options;
 
   const models = ref<ModelInfo[]>([]);
@@ -97,6 +91,7 @@ export function useChatModelSettings(options: ChatModelSettingsOptions) {
   }
 
   let settingsErrorTimer: ReturnType<typeof setTimeout> | null = null;
+  let modelSwitchHintTimer: ReturnType<typeof setTimeout> | null = null;
   /** 乐观更新失败后的提示；4s 自动消失，不打扰。 */
   function showSettingsError(message: string) {
     settingsError.value = message;
@@ -110,6 +105,10 @@ export function useChatModelSettings(options: ChatModelSettingsOptions) {
     if (settingsErrorTimer) {
       clearTimeout(settingsErrorTimer);
       settingsErrorTimer = null;
+    }
+    if (modelSwitchHintTimer) {
+      clearTimeout(modelSwitchHintTimer);
+      modelSwitchHintTimer = null;
     }
   }
 
@@ -133,6 +132,15 @@ export function useChatModelSettings(options: ChatModelSettingsOptions) {
   }
 
   const modelSwitchHint = ref("");
+  /** 模型切换提示：短暂显示后自动消失，不写入气泡流，避免永久堆在对话底部。 */
+  function showModelSwitchHint(message: string) {
+    modelSwitchHint.value = message;
+    if (modelSwitchHintTimer) clearTimeout(modelSwitchHintTimer);
+    modelSwitchHintTimer = setTimeout(() => {
+      modelSwitchHint.value = "";
+      modelSwitchHintTimer = null;
+    }, 5000);
+  }
 
   async function saveModelChoice(value: string) {
     const convId = currentId.value;
@@ -143,27 +151,20 @@ export function useChatModelSettings(options: ChatModelSettingsOptions) {
     state.settings.modelId = value;
     const fromLabel = modelChoiceLabel(prevShown);
     const toLabel = modelChoiceLabel(value);
-    const hadThread = state.bubbles.some((bubble) => bubble.role !== "notice");
-    const noticeId = hadThread && fromLabel !== toLabel ? nextSeq() : 0;
-    if (noticeId) {
-      state.bubbles.push({
-        id: noticeId,
-        role: "notice",
-        at: Date.now(),
-        text: tx(
+    if (fromLabel !== toLabel) {
+      showModelSwitchHint(
+        `${tx(
           `模型已从 ${fromLabel} 更改为 ${toLabel}`,
           `Model changed from ${fromLabel} to ${toLabel}`,
           `Modelo alterado de ${fromLabel} para ${toLabel}`,
           `मॉडल ${fromLabel} से ${toLabel} में बदला गया`,
-        ),
-      });
-      modelSwitchHint.value = tx(
-        "在对话中途更换模型可能降低效果，上下文的分词方式也会变化。",
-        "Switching models mid-chat can hurt quality, and the context is tokenized differently.",
-        "Trocar o modelo no meio da conversa pode piorar a resposta, e o contexto é tokenizado de outro jeito.",
-        "बीच बातचीत में मॉडल बदलने से गुणवत्ता घट सकती है, और संदर्भ अलग तरह से टोकनाइज़ होता है।",
+        )} ${tx(
+          "在对话中途更换模型可能降低效果，上下文的分词方式也会变化。",
+          "Switching models mid-chat can hurt quality, and the context is tokenized differently.",
+          "Trocar o modelo no meio da conversa pode piorar a resposta, e o contexto é tokenizado de outro jeito.",
+          "बीच बातचीत में मॉडल बदलने से गुणवत्ता घट सकती है, और संदर्भ अलग तरह से टोकनाइज़ होता है।",
+        )}`,
       );
-      void nextTick(() => queueScroll(true));
     }
     if (!convId) return;
     try {
@@ -171,8 +172,11 @@ export function useChatModelSettings(options: ChatModelSettingsOptions) {
       syncConvLocal(convId, { model: value });
     } catch (err) {
       state.settings.modelId = prev;
-      if (noticeId) state.bubbles = state.bubbles.filter((bubble) => bubble.id !== noticeId);
       modelSwitchHint.value = "";
+      if (modelSwitchHintTimer) {
+        clearTimeout(modelSwitchHintTimer);
+        modelSwitchHintTimer = null;
+      }
       showSettingsError(
         localizeToken(uiLocale.value, getApiErrorToken(err), (err as Error)?.message || tx("模型保存失败", "Failed to save model", "Falha ao salvar o modelo", "मॉडल सहेजने में विफल")),
       );
