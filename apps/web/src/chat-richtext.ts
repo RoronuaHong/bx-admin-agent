@@ -80,9 +80,39 @@ function filterStyleDeclarations(raw: string): string {
     .join("; ");
 }
 
+/** 最小元素接口，便于无 DOM 环境对链接加固做单测。 */
+export interface AnchorAttributesHost {
+  tagName?: string;
+  nodeName?: string;
+  hasAttribute(name: string): boolean;
+  getAttribute(name: string): string | null;
+  setAttribute(name: string, value: string): void;
+}
+
+/**
+ * P3：给净化后的外链补 target="_blank" + rel="noopener noreferrer"，防反向 Tabnabbing。
+ * markdown 链接已由 link_open 规则加固；原始 HTML <a> 经 html:true + DOMPurify 透传时不会自动补 rel，
+ * 故在 afterSanitizeAttributes 里统一兜底。只补不删，保留 nofollow 等更严格的既有 token。
+ */
+export function hardenAnchorRel(el: AnchorAttributesHost): void {
+  const tag = (el.tagName || el.nodeName || "").toUpperCase();
+  if (tag !== "A" || !el.hasAttribute("href")) return;
+  const href = el.getAttribute("href") || "";
+  const external = /^(?:https?:|ftp:|mailto:|\/\/)/i.test(href) || el.getAttribute("target") === "_blank";
+  if (!external) return;
+  el.setAttribute("target", "_blank");
+  const tokens = (el.getAttribute("rel") || "").split(/\s+/).filter(Boolean).map((t) => t.toLowerCase());
+  for (const needed of ["noopener", "noreferrer"]) {
+    if (!tokens.includes(needed)) tokens.push(needed);
+  }
+  el.setAttribute("rel", tokens.join(" "));
+}
+
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
-  const el = node as unknown as Element | null;
-  if (!el || typeof el.hasAttribute !== "function" || !el.hasAttribute("style")) return;
+  const el = node as unknown as AnchorAttributesHost & Element | null;
+  if (!el || typeof el.hasAttribute !== "function") return;
+  hardenAnchorRel(el);
+  if (!el.hasAttribute("style")) return;
   const kept = filterStyleDeclarations(el.getAttribute("style") || "");
   if (kept) el.setAttribute("style", kept);
   else el.removeAttribute("style");

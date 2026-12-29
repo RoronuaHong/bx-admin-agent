@@ -109,6 +109,84 @@ function verifySelfSum(answer: string): string[] {
   return [];
 }
 
+/** Markdown 表格行 / 分隔行（|---|---|）。 */
+const TABLE_ROW_RE = /^\s*\|(.+)\|\s*$/;
+const TABLE_SEP_RE = /^\s*\|[\s:|\-]+\|\s*$/;
+/** 纯整数单元格（可选千分位逗号）：区别于百分比、小数、区间、日期。 */
+const PURE_INT_RE = /^\d[\d,]*$/;
+
+function cellText(cell: string): string {
+  return String(cell || "").replace(/\*\*/g, "").replace(/`/g, "").trim();
+}
+
+/** 抽取连续的 Markdown 表格块（每个块是一组 `|...|` 行）。 */
+function parseTableBlocks(answer: string): string[][] {
+  const blocks: string[][] = [];
+  let cur: string[] = [];
+  for (const line of String(answer || "").split(/\r?\n/)) {
+    if (TABLE_ROW_RE.test(line)) cur.push(line);
+    else {
+      if (cur.length) blocks.push(cur);
+      cur = [];
+    }
+  }
+  if (cur.length) blocks.push(cur);
+  return blocks;
+}
+
+/**
+ * L3：Markdown 表格的「明细列求和 vs 合计行」确定性校验（fail-soft，宁缺毋滥）。
+ * 只在结构明确时判定：单张表、首列命中合计关键词、合计行仅一个纯整数单元格锁定数值列、
+ * 该列 ≥2 个纯整数明细（排除年份/序号/与合计同值）。不跨表求和，避免多口径混算误报。
+ */
+function verifyTableSum(answer: string): string[] {
+  const out: string[] = [];
+  for (const block of parseTableBlocks(answer)) {
+    const rows = block
+      .filter((l) => !TABLE_SEP_RE.test(l))
+      .map((l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(cellText));
+    if (rows.length < 3) continue; // 表头 + 明细 + 合计
+    let totalRowIdx = -1;
+    let totalColIdx = -1;
+    let total = NaN;
+    for (let i = 0; i < rows.length; i++) {
+      const label = rows[i][0] || "";
+      if (!AGG_KEYWORDS.some((k) => label.includes(k))) continue;
+      const ints: Array<{ idx: number; v: number }> = [];
+      for (let c = 1; c < rows[i].length; c++) {
+        if (!PURE_INT_RE.test(rows[i][c])) continue;
+        const v = parseNum(rows[i][c]);
+        if (Number.isFinite(v)) ints.push({ idx: c, v });
+      }
+      if (ints.length === 1) {
+        totalRowIdx = i;
+        totalColIdx = ints[0].idx;
+        total = ints[0].v;
+      }
+      break; // 只认第一处合计行，避免多口径混算
+    }
+    if (totalRowIdx < 1 || totalColIdx < 0) continue;
+    const parts: number[] = [];
+    for (let i = 1; i < rows.length; i++) {
+      // 跳过表头(0)与合计行；明细取合计列同列纯整数。
+      if (i === totalRowIdx) continue;
+      const cell = rows[i][totalColIdx] || "";
+      if (!PURE_INT_RE.test(cell)) continue;
+      const v = parseNum(cell);
+      if (!Number.isFinite(v)) continue;
+      if (v >= 1900 && v <= 2099) continue; // 年份列
+      if (v === total) continue; // 与合计同值：疑似合计本身或序号巧合
+      parts.push(v);
+    }
+    if (parts.length < 2) continue;
+    const sum = parts.reduce((a, b) => a + b, 0);
+    if (sum !== total) {
+      out.push(`表格明细求和（${parts.join(" + ")} = ${sum}）与合计（${total}）不一致`);
+    }
+  }
+  return out;
+}
+
 export interface NumericVerifyInput {
   /** 工具真实返回的证据文本（多段拼接）。 */
   evidence: string;
@@ -118,9 +196,13 @@ export interface NumericVerifyInput {
 
 /** 主入口：返回不一致条目（已自然语言描述，供回灌提示用）。空数组 = 未发现问题。 */
 export function verifyNumericConsistency(input: NumericVerifyInput): string[] {
+  // 表格行从 L2 散文通道剥离，避免同一明细被 L2(PART_RE) 与 L3(表格) 重复计入或互相干扰。
+  const answer = String(input.answer || "");
+  const prose = answer.split(/\r?\n/).filter((l) => !TABLE_ROW_RE.test(l)).join("\n");
   const mismatches = [
-    ...verifyCrossSource(input.evidence, input.answer),
-    ...verifySelfSum(input.answer),
+    ...verifyCrossSource(input.evidence, answer),
+    ...verifySelfSum(prose),
+    ...verifyTableSum(answer),
   ];
   // 去重并限制条目数，避免提示过长。
   return [...new Set(mismatches)].slice(0, 8);

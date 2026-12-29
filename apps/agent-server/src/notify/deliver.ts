@@ -119,6 +119,10 @@ interface LangPack {
   checkIncomplete: string;
   /** 预警连续多期取不到数据：检查本身失效，不是「一切正常」。 */
   staleChecks: (count: number) => string;
+  /** 从连续无数据恢复取数：说明为什么这一期在「仅异常时推送」下仍然发出来。 */
+  dataResumedNote: (count: number) => string;
+  /** 状态行文案：从无数据恢复到有数据。 */
+  dataResumed: string;
   /** 正文只有协议标记、没有一句话时补的说明（指引要求计数不完整时只写 [NO_DATA]）。 */
   bareMarker: Record<AlertMarker, string>;
   /** 无标题图表的小标题（通用显示词，与业务无关）。 */
@@ -144,7 +148,7 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     startedReport: "任务已启动",
     armedNote:
       "预警已启动。这条消息用来确认通知群能收到。\n\n" +
-      "本次检查结果在下面。之后只在异常时推送；正常和无数据不推。连续两期恢复正常会再通知一次。",
+      "本次检查结果在下面。之后只在异常，或从无数据恢复取数时推送；正常和无数据不推。连续两期恢复正常会再通知一次。",
     armedNoteReport:
       "定时任务已启动。这条消息用来确认通知群能收到。\n\n" +
       "本次结果在下面。之后每次执行都会推送。",
@@ -152,7 +156,7 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     restartedReport: "任务已重启",
     restartNote:
       "预警已重启。这是手动点「重启」按钮触发的确认，不是首次启用。\n\n" +
-      "本次检查结果在下面。之后只在异常时推送；正常和无数据不推。",
+      "本次检查结果在下面。之后只在异常，或从无数据恢复取数时推送；正常和无数据不推。",
     restartNoteReport:
       "定时任务已重启。这是手动点「重启」按钮触发的确认，不是首次启用。\n\n" +
       "本次结果在下面。之后每次执行都会推送。",
@@ -172,6 +176,8 @@ const LANGS: Record<DeliveryLang, LangPack> = {
   /** 预警检查没跑完：不把空结论当成业务结果。原因留在任务对话里。 */
   checkIncomplete: "这次检查没有完成，没有下结论。原因在对应的任务对话里。",
     staleChecks: (count) => `已连续 ${count} 期没有取到可核对的数据，这条预警目前起不到监控作用。请检查数据源或指令，原因在对应的任务对话里。`,
+    dataResumed: "已恢复取数",
+    dataResumedNote: (count) => `此前连续 ${count} 期没有取到可核对的数据，现已恢复取数。以下为本次检查结果。`,
     bareMarker: {
       NO_DATA: "这次没有取到完整的数据，没有判断是否破线。原因在对应的任务对话里。",
       SPIKE: "按任务指令判定为异常。详情在对应的任务对话里。",
@@ -193,7 +199,7 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     startedReport: "Task started",
     armedNote:
       "This alert is now on. This message confirms the notification channel works.\n\n" +
-      "The check result is below. Later messages go out only on alert; normal and no-data stay quiet. Two normal checks in a row send one recovery note.",
+      "The check result is below. Later messages go out only on alert or when data collection resumes after no-data runs; normal and no-data stay quiet. Two normal checks in a row send one recovery note.",
     armedNoteReport:
       "This scheduled task is now on. This message confirms the notification channel works.\n\n" +
       "This run's result is below. Later runs are pushed every time.",
@@ -201,7 +207,7 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     restartedReport: "Task restarted",
     restartNote:
       "This alert was restarted. This is the confirmation from a manual “Restart” click, not first enablement.\n\n" +
-      "The check result is below. Later messages go out only on alert; normal and no-data stay quiet.",
+      "The check result is below. Later messages go out only on alert or when data collection resumes after no-data runs; normal and no-data stay quiet.",
     restartNoteReport:
       "This scheduled task was restarted. This is the confirmation from a manual “Restart” click, not first enablement.\n\n" +
       "This run's result is below. Later runs are pushed every time.",
@@ -221,6 +227,9 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     checkIncomplete: "This check did not finish, so there is no conclusion. The reason is in the task chat.",
     staleChecks: (count) =>
       `No verifiable data for ${count} runs in a row, so this alert is not monitoring anything right now. Check the data source or the instruction; details are in the task chat.`,
+    dataResumed: "Data resumed",
+    dataResumedNote: (count) =>
+      `No verifiable data for ${count} runs in a row; data collection has resumed. This run's result is below.`,
     bareMarker: {
       NO_DATA: "No complete data this run, so there is no verdict on the threshold. The reason is in the task chat.",
       SPIKE: "Flagged as an anomaly under the task instruction. Details are in the task chat.",
@@ -242,7 +251,7 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     startedReport: "Tarefa iniciada",
     armedNote:
       "O alerta está ativo. Esta mensagem confirma que o canal de notificação recebe.\n\n" +
-      "O resultado desta verificação está abaixo. Depois disso, só anomalias são enviadas; normal e sem dados ficam em silêncio. Duas verificações normais seguidas enviam uma recuperação.",
+      "O resultado desta verificação está abaixo. Depois disso, só anomalias ou a retomada de dados após execuções sem dados são enviadas; normal e sem dados ficam em silêncio. Duas verificações normais seguidas enviam uma recuperação.",
     armedNoteReport:
       "A tarefa agendada está ativa. Esta mensagem confirma que o canal recebe.\n\n" +
       "O resultado desta execução está abaixo. As próximas execuções são enviadas sempre.",
@@ -250,7 +259,7 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     restartedReport: "Tarefa reiniciada",
     restartNote:
       "O alerta foi reiniciado. Esta é a confirmação de um clique manual em “Reiniciar”, não da primeira ativação.\n\n" +
-      "O resultado desta verificação está abaixo. Depois disso, só anomalias são enviadas; normal e sem dados ficam em silêncio.",
+      "O resultado desta verificação está abaixo. Depois disso, só anomalias ou a retomada de dados após execuções sem dados são enviadas; normal e sem dados ficam em silêncio.",
     restartNoteReport:
       "A tarefa agendada foi reiniciada. Esta é a confirmação de um clique manual em “Reiniciar”, não da primeira ativação.\n\n" +
       "O resultado desta execução está abaixo. As próximas execuções são enviadas sempre.",
@@ -270,6 +279,9 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     checkIncomplete: "Esta verificação não terminou, por isso não há conclusão. O motivo está na conversa da tarefa.",
     staleChecks: (count) =>
       `Sem dados verificáveis há ${count} execuções seguidas; este alerta não está monitorando nada agora. Verifique a fonte de dados ou a instrução; detalhes na conversa da tarefa.`,
+    dataResumed: "Dados retomados",
+    dataResumedNote: (count) =>
+      `Sem dados verificáveis nas ${count} execuções anteriores; a coleta de dados foi retomada. Resultado desta verificação abaixo.`,
     bareMarker: {
       NO_DATA: "Não houve dados completos nesta execução, por isso não há veredito sobre o limite. O motivo está na conversa da tarefa.",
       SPIKE: "Marcado como anomalia conforme a instrução da tarefa. Detalhes na conversa da tarefa.",
@@ -291,7 +303,7 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     startedReport: "कार्य चालू",
     armedNote:
       "अलर्ट चालू हो गया है। यह संदेश पुष्टि करता है कि सूचना चैनल पहुँच रहा है।\n\n" +
-      "इस जाँच का परिणाम नीचे है। आगे केवल असामान्य पर सूचना जाएगी; सामान्य और बिना डेटा चुप रहेंगे। लगातार दो सामान्य जाँच पर एक बहाली सूचना जाएगी।",
+      "इस जाँच का परिणाम नीचे है। आगे केवल असामान्य पर या बिना डेटा के बाद डेटा फिर मिलने पर सूचना जाएगी; सामान्य और बिना डेटा चुप रहेंगे। लगातार दो सामान्य जाँच पर एक बहाली सूचना जाएगी।",
     armedNoteReport:
       "यह निर्धारित कार्य चालू है। यह संदेश पुष्टि करता है कि सूचना चैनल पहुँच रहा है।\n\n" +
       "इस बार का परिणाम नीचे है। आगे हर बार परिणाम भेजा जाएगा।",
@@ -299,7 +311,7 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     restartedReport: "कार्य पुनः चालू",
     restartNote:
       "अलर्ट पुनः चालू किया गया। यह मैनुअल “पुनः आरंभ” क्लिक की पुष्टि है, पहली बार चालू करने की नहीं।\n\n" +
-      "इस जाँच का परिणाम नीचे है। आगे केवल असामान्य पर सूचना जाएगी; सामान्य और बिना डेटा चुप रहेंगे।",
+      "इस जाँच का परिणाम नीचे है। आगे केवल असामान्य पर या बिना डेटा के बाद डेटा फिर मिलने पर सूचना जाएगी; सामान्य और बिना डेटा चुप रहेंगे।",
     restartNoteReport:
       "यह निर्धारित कार्य पुनः चालू किया गया। यह मैनुअल “पुनः आरंभ” क्लिक की पुष्टि है, पहली बार चालू करने की नहीं।\n\n" +
       "इस बार का परिणाम नीचे है। आगे हर बार परिणाम भेजा जाएगा।",
@@ -319,6 +331,9 @@ const LANGS: Record<DeliveryLang, LangPack> = {
     checkIncomplete: "यह जाँच पूरी नहीं हुई, इसलिए कोई निष्कर्ष नहीं है। कारण कार्य की बातचीत में है।",
     staleChecks: (count) =>
       `लगातार ${count} बार जाँच योग्य डेटा नहीं मिला, इसलिए यह अलर्ट अभी कुछ भी मॉनिटर नहीं कर रहा। डेटा स्रोत या निर्देश जाँचें; विवरण कार्य की बातचीत में है।`,
+    dataResumed: "डेटा फिर मिला",
+    dataResumedNote: (count) =>
+      `पिछली ${count} जाँचों में जाँच योग्य डेटा नहीं मिला; अब डेटा फिर मिलना शुरू हो गया है। इस जाँच का परिणाम नीचे है।`,
     bareMarker: {
       NO_DATA: "इस बार पूरा डेटा नहीं मिला, इसलिए सीमा पर कोई निष्कर्ष नहीं है। कारण कार्य की बातचीत में है।",
       SPIKE: "कार्य के निर्देश के अनुसार असामान्य माना गया। विवरण कार्य की बातचीत में है।",
@@ -441,6 +456,7 @@ const ALERT_BADGE_ZH: Record<string, string> = {
   正常: `<font color=#2F9E44>🟢 正常</font>`,
   警告: `<font color=#F5C518>🟡 警告</font>`,
   已恢复: `<font color=#2F9E44>🟢 已恢复</font>`,
+  已恢复取数: `<font color=#2F9E44>🟢 已恢复取数</font>`,
   预警已启动: `<font color=#4F7CFF>🔵 预警已启动</font>`,
   任务已启动: `<font color=#4F7CFF>🔵 任务已启动</font>`,
   预警已重启: `<font color=#F5A623>🟠 预警已重启</font>`,
@@ -728,7 +744,7 @@ export type ScheduleDeliveryTrigger = "schedule" | "manual" | "wake";
 export interface ScheduleDeliveryInput {
   name?: string;
   prompt: string;
-  status: "success" | "failed" | "alert" | "recovered" | "started" | "restarted";
+  status: "success" | "failed" | "alert" | "recovered" | "started" | "restarted" | "data_resumed";
   /** 启用后的第一期：正文前附启动说明。破线时状态仍是异常，避免把告警写成普通启动。 */
   armed?: boolean;
   /** 由「重启」按钮触发：正文前附重启说明，状态写成「已重启」，与普通启动确认区分。 */
@@ -760,6 +776,8 @@ export interface ScheduleDeliveryInput {
   checkIncomplete?: boolean;
   /** 预警已连续这么多期 NO_DATA：正文改成「检查失效」说明。 */
   staleChecks?: number;
+  /** 此前连续 N 期无数据、本期恢复取数：正文前附「已恢复取数」说明。 */
+  dataResumedFrom?: number;
   /** 全部模型都返回 402 / 429 / 500 / 502 / 503 / 504 时，状态行和标题用状态码，正文用具体原因。 */
   modelStatus?: string;
 }
@@ -816,6 +834,8 @@ export function buildScheduleDelivery(input: ScheduleDeliveryInput): DeliveryMes
       ? pack.alert
       : input.status === "recovered"
       ? pack.recovered
+      : input.status === "data_resumed"
+      ? pack.dataResumed
       : input.status === "started"
       ? reportArm
         ? pack.startedReport
@@ -873,8 +893,11 @@ export function buildScheduleDelivery(input: ScheduleDeliveryInput): DeliveryMes
         ? pack.armedNoteReport
         : pack.armedNote
       : "";
+  const resumedFrom =
+    input.dataResumedFrom && input.dataResumedFrom > 0 ? input.dataResumedFrom : input.status === "data_resumed" ? 1 : 0;
+  const resumedNote = resumedFrom ? pack.dataResumedNote(resumedFrom) : "";
   const body = clampBody(
-    [taskHeading, ...(armedNote ? [armedNote] : []), conclusion, ...(chartBlock ? [chartBlock] : []), ...record].join("\n\n"),
+    [taskHeading, ...(armedNote ? [armedNote] : []), ...(resumedNote ? [resumedNote] : []), conclusion, ...(chartBlock ? [chartBlock] : []), ...record].join("\n\n"),
     pack,
   );
   const origin = (input.webOrigin || "").trim().replace(/\/+$/, "");
@@ -1347,7 +1370,7 @@ export function buildScheduleToggleDelivery(input: {
       next ? `下次执行：${formatDualZoneClock(next, lang, input.timeZone)}` : "下次执行：已按频率排期",
     );
     if (input.notifyPolicy === "on_alert") {
-      lines.push("通知策略：仅异常时推送（正常 / 无数据不推群）。");
+      lines.push("通知策略：仅异常或从无数据恢复取数时推送（正常 / 无数据不推群）。");
     }
   } else {
     lines.push("任务已暂停，不再按频率自动执行。恢复请在任务卡片重新启用。");

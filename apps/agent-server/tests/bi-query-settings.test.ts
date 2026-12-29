@@ -5,6 +5,9 @@ import {
   appendClickHouseSettings,
   defaultClickHouseSettings,
   classifyUpstreamError,
+  isClickHouseEngine,
+  isUnknownSettingError,
+  normalizeDatabaseId,
 } from "../scripts/bi-query-settings.mjs";
 
 test("[S1] appendClickHouseSettings：正常追加、不改写语义、原 SQL 用于回显", () => {
@@ -123,4 +126,36 @@ test("[S10] 上游故障提示只讲查询失败/缩窗，不把故障说成“�
   // 普通 5xx / 连接失败不在资源类错误里，回落通用文案（由适配器静态断言锁住措辞）
   expect(classifyUpstreamError("502 Bad Gateway")).toBeNull();
   expect(classifyUpstreamError("connect ECONNREFUSED 127.0.0.1:1")).toBeNull();
+});
+
+test("[S11] isClickHouseEngine：仅 ClickHouse 系可注入 CK SETTINGS（P0-1）", () => {
+  expect(isClickHouseEngine("clickhouse")).toBe(true);
+  expect(isClickHouseEngine(" ClickHouse ")).toBe(true);
+  expect(isClickHouseEngine("clickhouse_cloud")).toBe(false); // 仅认 engine 主名 ^clickhouse\b
+  for (const e of ["h2", "mysql", "postgres", "sqlite", "", undefined, null]) {
+    expect(isClickHouseEngine(e)).toBe(false);
+  }
+});
+
+test("[S12] normalizeDatabaseId：样例库 1 / 空值收敛到业务默认库，其余保留（P0-1）", () => {
+  expect(normalizeDatabaseId(2, { METABASE_DATABASE_ID: "" })).toBe(2);
+  expect(normalizeDatabaseId(1, { METABASE_DATABASE_ID: "7" })).toBe(7);
+  expect(normalizeDatabaseId(1, {})).toBe(2);
+  expect(normalizeDatabaseId(undefined, { METABASE_DATABASE_ID: "5" })).toBe(5);
+  expect(normalizeDatabaseId("3", {})).toBe(3);
+  expect(normalizeDatabaseId(0, {})).toBe(2);
+});
+
+test("[S13] isUnknownSettingError 与 classifyUpstreamError 115 归因同一判据（P0-2）", () => {
+  const samples = [
+    "Code: 115. DB::Exception: Unknown setting max_estimated_execution_cost",
+    "Code: 115, UNKNOWN_SETTING",
+  ];
+  for (const s of samples) {
+    expect(isUnknownSettingError(s)).toBe(true);
+    expect(classifyUpstreamError(s)).toContain("设置不被识别");
+  }
+  for (const s of ["Code: 241 Memory limit", "Code: 62 Syntax error", "", undefined]) {
+    expect(isUnknownSettingError(s)).toBe(false);
+  }
 });

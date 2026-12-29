@@ -56,6 +56,10 @@ test("modelDownCooldownMs 分流：只有每日配额型走日切，其余口径
   expect(modelDownCooldownMs(quota402, NOON_UTC)).toBe(6 * 3600 * 1000);
   // 500 仍走短周期冷却，行为不变
   expect(modelDownCooldownMs("model http 500: internal", NOON_UTC)).toBe(10 * 60 * 1000);
+  // 404 是上游 provider 临时故障（如 Function ... Not found），不是「未开通/鉴权」：
+  // 走 10min 瞬态档，避免把免费模型冻结 6h、让 DeepSeek 兜底长期顶上。
+  expect(modelDownCooldownMs("model http 404: Function not found", NOON_UTC)).toBe(10 * 60 * 1000);
+  expect(isModelDownFailure("model http 404: Function not found")).toBe(true);
 });
 
 test("每分钟限流（plain 429）走短冷却档：分钟级恢复，不按小时/日冷却（§4.4 三类分层第一层）", () => {

@@ -20,7 +20,7 @@
 | 未执行→黄色警告（`tool_result` 补 `executed` + 前端 `refused` 状态 + 配色） | 前端 `vue-tsc` 通过 + 浏览器复验通过 |
 | 技术债：`StepStatus` 三处定义收敛为单一来源 + `bubble.css` 重启坑固化 | `vue-tsc` 通过 |
 
-**待整改**（见第五节，P0/P1 多为"会出事/会静默给错数"）：护栏的**资源安全**（P0-1 引擎判定、P0-2 的「`Code 115` 自动不带 SETTINGS 重试一次」子项、P1-11 卡片直查后门）、**专名护栏边角误伤**（纯小写单词降 warn 档、P1-5 `mcp__bi__` 常量化、P1-9 主循环 try/catch）、**输出质量**（批次 6）。已闭环不再列入：P0-2 主项（115/UNKNOWN_SETTING 识别）、P0-3/4/5、P1-1/2/3/4/6/7/8/10（2026-12-16 未执行语义闭环见 `OPEN_ITEMS.md:17`；P1-3/4 见 `OPEN_ITEMS.md:13`）。测试覆盖已补（前端 `tool-status-mapping.test.ts`、后端 `tool-result-executed.test.ts`，2026-12-16）。
+**待整改**（见第五节，P0/P1 多为"会出事/会静默给错数"）：护栏的**资源安全**（仅剩 P1-11 卡片直查后门）、**专名护栏边角误伤**（仅剩纯小写单词降 warn 档）、**输出质量**（批次 6 仅剩 O1/O3/O4/O5 + gold SQL 静态校验）。已闭环不再列入：P0-1/2/3/4/5、P1-1/2/3/4/6/7/8/10（P0-2 主项 115/UNKNOWN_SETTING 识别 2026-12-16；P1-3/4 见 `OPEN_ITEMS.md:13`；2026-12-16 未执行语义闭环见 `OPEN_ITEMS.md:17`）、**2026-12-28 低风险档闭环** P1-5 `mcp__bi__` 常量化、P1-9 主循环 try/catch、`MULTI_JOIN_UNBOUNDED` 文案校准、`get_field_values` 归口 `runSql`、P3 原始 `<a>` Tabnabbing、P6 结论视觉强调、P1 图表深色、P2 代码高亮、P5 `support-label`（见 `OPEN_ITEMS.md:33`），以及 **2026-12-28 中风险档 A 前 4 项闭环** P0-1 引擎判定+wid 归一化、P0-2「Code 115 不带 SETTINGS 重试一次」、O3 Markdown 表格求和（L3）、`hasDateWindow` 限 WHERE 作用域（见 `OPEN_ITEMS.md` §0）。测试覆盖已补（前端 `tool-status-mapping.test.ts` / `chat-richtext-anchor.test.ts`、后端 `tool-result-executed.test.ts` / `tool-execution-error.test.ts` / `bi-query-settings.test.ts` [S11-S13] / `sql-lint.test.ts` [O2] / `numeric-verify.test.ts` L3）。
 
 ---
 
@@ -78,8 +78,8 @@
 ### P0 / 严重（与线上事故同源，优先修）
 | # | 问题 | 影响 |
 |---|---|---|
-| **P0-1** | SETTINGS 未判数据库引擎就全局追加；3 个 SQL 入口 `database_id` 归一化不一致 | 与事故①同源（一处全局注入打挂全部查询） |
-| **P0-2** | `classifyUpstreamError` 不识别 `Code 115 / UNKNOWN_SETTING` | 事故①只是被"改名+默认关闭"遮住，**无自愈**；换库/开开关即全失败且归因方向相反 |
+| **P0-1** | ✅ 已闭环（2026-12-28）：`runSql` 先取 engine、仅 ClickHouse 系才追加 SETTINGS；`normalizeDatabaseId` 上提共用 | 改前：SETTINGS 未判引擎就全局追加；3 个 SQL 入口 `database_id` 归一化不一致（与事故①同源） |
+| **P0-2** | ✅ 已闭环（2026-12-28）：115/UNKNOWN_SETTING 识别 + 自动剥离 SETTINGS 重试一次 | 改前：`classifyUpstreamError` 不识别 `Code 115 / UNKNOWN_SETTING`、无自愈；换库/开开关即全失败且归因方向相反 |
 | **P0-3** | `result_overflow_mode='break'` 静默截断 | 高基数查询**系统性偏小且零提示**（静默给错数） |
 | **P0-4** | `hasDateWindow` 已支持 DateTime / 函数包裹 | 原问题：DateTime 写法误报 HEAVY（已修，见批次 2） |
 | **P0-5** | `HEAVY_EXACT_AGG_NOWINDOW` 已覆盖 `uniqExactIf/Array/State/OrNull` 家族 | 原问题：护栏对线上事故形态失效（已修，见批次 1） |
@@ -95,11 +95,11 @@
 | P1-2 | `GROUP BY` 序号判定已修（纯序号返回 null） |
 | P1-3 | 形态过滤把真外部专名也删了（判据选错实证，P0-3 节已述） |
 | P1-4 | `GENERIC_LATIN_TOKENS` 覆盖不足（SQL 关键字/技能名成分未豁免） |
-| P1-5 | 自有业务护栏硬编码 `mcp__bi__` server id |
+| P1-5 | ✅ 已闭环（2026-12-28）：`src/risk.ts` 导出 `MCP_PREFIX`、`src/chat.ts` 派生 `BI_MCP_PREFIX` 替换 6 处硬编码（见 `OPEN_ITEMS.md:33`） |
 | P1-6 | ✅ 已闭环（2026-12-16）：废弃 `usedOwnBusiness`，公开检索只看 `ownBusinessExecuted`（见 `OPEN_ITEMS.md:17`） |
-| P1-7 | 专名闸被拦不计入 `ownBusinessRefused`（拿不到重试兜底） |
-| P1-8 | `repeatBudgetStop` 只在并发分支（串行无上限保护） |
-| P1-9 | 工具循环内部无 try/catch（异常逃逸 `runLoop`） |
+| P1-7 | ✅ 已闭环：`ownBusinessExecuted`/`ownBusinessRefused` 已引入并用于重试兜底 |
+| P1-8 | ✅ 已闭环：串行已接 `repeatBudgetStop`（默认关，`TOOL_REPEAT_STOP_AFTER`） |
+| P1-9 | ✅ 已闭环（2026-12-28）：代码桥 / `executeOne` / 串行分支的 `execBuiltin`、`callMcpTool`、`visitorSendRefusal` 全包 try/catch，`toolExecutionFailureText` 转失败结果回灌且保住 `executed:true`，`tests/tool-execution-error.test.ts` 锁住（见 `OPEN_ITEMS.md:33`） |
 | P1-10 | ✅ 已闭环（2026-12-16）：`app.ts` 新增 `rebuildStepsFromEvents`，保留 `refused`、无结果记 `interrupted`（见 `OPEN_ITEMS.md:17`） |
 | P1-11 | `execute_query(question_id)` 绕过 lint/SETTINGS/只读校验（后门） |
 | 前端高-1 | ✅ 子代理错误态统一为 `.mcp-dot.err`（2026-12-16） |
@@ -119,8 +119,8 @@
 ## 五、整改批次路线图
 
 ### 批次 1：资源安全（会打挂/静默给错数，最高优先）
-- [ ] **P0-1**：`runSql` 内先取 engine，仅 ClickHouse 系才 append SETTINGS；wid 归一化上提到 `runSql` 共用
-- [ ] **P0-2**：`115/UNKNOWN_SETTING` 识别已落地（归因断言已锁，见 `OPEN_ITEMS.md:12`）；**剩余子项**：自动不带 SETTINGS 重试一次仍未做（再失败回落通用）。
+- [x] **P0-1**（2026-12-28）：`runSql` 内先取 engine（经 `getDatabaseMetadata(wid)`），仅 ClickHouse 系才 append SETTINGS（`isClickHouseEngine` 纯函数，未知/非 CK 不注入）；wid 归一化上提到 `runSql` 共用（`normalizeDatabaseId`）。`bi-query-settings.test.ts` [S11/S12] + `bi-tool-ergonomics.test.ts` [U] 锁住。
+- [x] **P0-2**（2026-12-28）：`115/UNKNOWN_SETTING` 识别已落地（`isUnknownSettingError`，归因断言已锁，见 `OPEN_ITEMS.md:12`）；自动不带 SETTINGS 重试一次已落地——`runSql` 候选 `[execSql, check.sql]` 复用同一处 `mb("/dataset")`，首轮 115 剥离 SETTINGS 重试一次、再失败仅抑制 115 重复归因回落通用（241/307/394 等真实资源码仍照常翻译）。`bi-query-settings.test.ts` [S13] 锁住。
 - [x] **P0-3**：`result_overflow_mode` 默认改 `'throw'`（已在 `bi-query-settings.mjs` 落地；`BI_CH_RESULT_OVERFLOW_MODE=break` 可还原静默截断）
 - [x] **P0-5**：`HEAVY` 正则已覆盖 `uniq\w*(?:If|Array|State|OrNull)?` 家族（含 `uniqExactIf`）。
 - [ ] **P1-11**：`execute_query` 纳入同一 lint/SETTINGS/只读校验链
@@ -132,11 +132,11 @@
 - [x] **P1-10**：`app.ts` 重建 steps 保留 `executed`，无结果记 `interrupted`（✅ 已闭环 2026-12-16，见 `OPEN_ITEMS.md` §0）
 
 ### 批次 3：专名护栏收口（消除边角死锁）
-- [ ] 按 3.3：纯小写单词类触发降为 **warn 档**（不阻断），保留"未读技能+真外部专名"硬拦
-- [ ] **P1-5**：`mcp__bi__` 改为常量/配置
+- [ ] 按 3.3：纯小写单词类触发降为 **warn 档**（不阻断），保留"未读技能+真外部专名"硬拦（**仅剩此项**，2026-12-28）
+- [x] **P1-5**（2026-12-28）：`mcp__bi__` 改为常量/配置（`MCP_PREFIX` → `BI_MCP_PREFIX`）
 - [x] **P1-6/7**：`ownBusinessExecuted`/`ownBusinessRefused` 已引入并用于重试兜底；`afterInternalMiss` 仍有一处用 `usedOwnBusiness`（残留观察）。
 - [x] **P1-8**：串行已接 `repeatBudgetStop`（默认关，`TOOL_REPEAT_STOP_AFTER`）。
-- [ ] **P1-9**：主循环工具调用 try/catch 防异常逃逸 `runLoop`（待补回归锚点确认）。
+- [x] **P1-9**（2026-12-28）：主循环工具调用 try/catch 防异常逃逸 `runLoop`；`tests/tool-execution-error.test.ts` 已补回归锚点。
 
 ### 批次 4：测试与前端收尾
 - [x] **严重-1**：`apps/web` 已有 vitest + `tool-status-mapping.test.ts`（2026-12-16）
@@ -149,9 +149,9 @@
 ### 批次 6：输出质量（SQL 质量 / 结果正确率 / 总结 / 排版）
 > 详述与最佳实践对照见 `REVIEW_FINDINGS_OUTPUT_QUALITY_2026-10-17.md`（3 子 agent 审查）。
 - [ ] **输出正确率（会直接给错数，最高优先）**：维度二 #2 服务端合计/汇总复核（普通查询也校验，仿 `schedule-alert.ts:204`）；#3 中文表头/枚举翻译层（至少告警，避免裸英文上屏）；#1/#4 结论先行+口径+来源运行时结构判定；#5 通用角色 `enforceGrounding` 默认开
-- [ ] **SQL 质量**：维度一 P∅ gold SQL 静态校验（GROUP BY/聚合/别名/窗口/SELECT *，编译期强提示）；P2 `get_field_values` 归口 `runSql`、`hasDateWindow` 限 WHERE 作用域、`MULTI_JOIN_UNBOUNDED` 描述校准
-- [ ] **排版（视觉断裂）**：维度三 H1+H2+H3 图表深色 + support-label 不可见（牵连 `--warn/--text/--surface/--border` 变量补齐）；M3 原始 `<a>` Tabnabbing 加固
-- [ ] **打磨**：维度三 M1 代码高亮 / M2 warn 药丸 / M5 结论视觉强调 / M6 M7 表格包裹与流式性能；维度二 #6 预警 total 口径 / #7 wrapUpWith 复核 / #9 #10 核验保守化
+- [ ] **SQL 质量**：维度一 P∅ gold SQL 静态校验（GROUP BY/聚合/别名/窗口/SELECT *，编译期强提示）。✅ 已闭环（2026-12-28）：`get_field_values` 归口 `runSql`、`MULTI_JOIN_UNBOUNDED` 文案校准、`hasDateWindow` 限 WHERE 作用域 + UNION 分支（`whereScopesOf`/`splitTopLevelUnion`，`sql-lint.test.ts` [O2] 锁住，见 `OPEN_ITEMS.md` §0）
+- [ ] **排版（视觉断裂）**：仅剩 M2 warn 药丸（H1+H2+H3 图表深色、P5 `support-label` 深色不可见、M3 原始 `<a>` Tabnabbing 均已于 2026-12-28 闭环或核实已落地，见 `OPEN_ITEMS.md:33`）
+- [ ] **打磨**：✅ 已闭环（2026-12-28）：M1 代码高亮、M5 结论视觉强调；仍剩 M6 M7 表格包裹与流式性能；维度二 #6 预警 total 口径 / #7 wrapUpWith 复核 / #9 #10 核验保守化
 
 ---
 

@@ -146,6 +146,7 @@ import {
   scheduleConversationTitle,
 } from "./schedule-service.js";
 import {
+  commitAlertDataResumedNotice,
   commitAlertFailureNotice,
   commitAlertStaleNotice,
   decideAlertDelivery,
@@ -833,11 +834,13 @@ async function deliverScheduleResult(
     console.log(`[scheduler] ${schedule.id} 没有结论，不投递`);
     return;
   }
-  let deliveryStatus: "success" | "failed" | "alert" | "recovered" | "started" | "restarted" = status;
+  let deliveryStatus: "success" | "failed" | "alert" | "recovered" | "started" | "restarted" | "data_resumed" = status;
   let alertStatePatch: ChatSchedule["alertState"] | undefined;
   let lastMarker: ReturnType<typeof parseAlertMarker> | undefined;
   let checkIncomplete = false;
   let staleChecks = 0;
+  let dataResumedChecks = 0;
+  let deliveryResumedFrom = 0;
   const finishedAt = meta?.finishedAt ?? Date.now();
 
   if (policy === "on_alert") {
@@ -877,6 +880,15 @@ async function deliverScheduleResult(
         return;
       }
       if (decision.kind === "stale") staleChecks = decision.nextState.noDataStreak || 0;
+      // 连续无数据后拿到有效结论（NORMAL / SPIKE）：这一期要推一条「恢复取数」，
+      // 并把此前无数据的期数带进正文，让群成员知道为什么突然收到一条正常检查。
+      const noDataBefore = Math.max(0, Number(schedule.alertState?.noDataStreak) || 0);
+      if (decision.kind === "data_resumed") {
+        dataResumedChecks = noDataBefore;
+        deliveryResumedFrom = noDataBefore;
+      } else if (decision.kind === "spike" && noDataBefore > 0) {
+        deliveryResumedFrom = noDataBefore;
+      }
       deliveryStatus =
         decision.kind === "spike"
           ? "alert"
@@ -886,7 +898,9 @@ async function deliverScheduleResult(
               ? "started"
               : decision.kind === "recovered"
                 ? "recovered"
-                : "success";
+                : decision.kind === "data_resumed"
+                  ? "data_resumed"
+                  : "success";
     }
   } else if (arming && status === "success") {
     deliveryStatus = "started";
@@ -903,7 +917,9 @@ async function deliverScheduleResult(
       ? commitAlertFailureNotice(alertStatePatch, schedule.alertState, sent)
       : staleChecks && alertStatePatch
         ? commitAlertStaleNotice(alertStatePatch, schedule.alertState, sent)
-        : alertStatePatch;
+        : dataResumedChecks && alertStatePatch
+          ? commitAlertDataResumedNotice(alertStatePatch, schedule.alertState, sent)
+          : alertStatePatch;
 
   if (!channels.length) {
     console.warn(`[scheduler] ${schedule.id} 没有启用的通知通道，跳过投递`);
@@ -939,6 +955,7 @@ async function deliverScheduleResult(
       ...(arming ? { armed: true, purpose: deliveryArmPurpose({ purpose: schedule.purpose, notifyPolicy: policy }) } : {}),
       ...(checkIncomplete ? { checkIncomplete: true } : {}),
       ...(staleChecks ? { staleChecks } : {}),
+      ...(deliveryResumedFrom ? { dataResumedFrom: deliveryResumedFrom } : {}),
       ...(meta?.modelStatus ? { modelStatus: meta.modelStatus, text: modelAvailabilityNotice(meta.modelStatus, meta.modelStatusAllExhausted) } : {}),
     }),
   );

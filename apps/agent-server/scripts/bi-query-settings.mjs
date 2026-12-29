@@ -95,6 +95,36 @@ export function appendClickHouseSettings(sql, settings) {
 }
 
 /**
+ * 数据库引擎判定（P0-1）：只有 ClickHouse 系才允许追加 ClickHouse SETTINGS。
+ * 未知/空 engine 一律返回 false——宁可少一层资源护栏，绝不把 CK 语法打到 H2/MySQL 等非 CK 库上
+ * （正是「一处全局注入打挂全部查询」的事故根因）。
+ * @param {string} engine
+ */
+export function isClickHouseEngine(engine) {
+  return typeof engine === "string" && /^clickhouse\b/i.test(engine.trim());
+}
+
+/**
+ * 数据库 id 归一化（P0-1）：把 Metabase 默认样例库 id=1 / 空值统一收敛到业务默认库，
+ * 供所有取数入口共用，消除 3 个 SQL 入口各自归一化的漂移。
+ * @param {unknown} database_id
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function normalizeDatabaseId(database_id, env = process.env) {
+  const n = Number(database_id);
+  if (database_id === 1 || n === 1 || !database_id || !Number.isFinite(n) || n <= 0) {
+    return Number(env.METABASE_DATABASE_ID || 2);
+  }
+  return n;
+}
+
+/** Code 115 / UNKNOWN_SETTING 识别（P0-2 自动剥离 SETTINGS 重试的触发判据，与归因文案共用）。 */
+export function isUnknownSettingError(text) {
+  if (!text) return false;
+  return /Code:\s*115\b|UNKNOWN_SETTING/i.test(String(text));
+}
+
+/**
  * 把上游（Metabase / ClickHouse）返回的错误文本翻译成**可操作**的下一步（对标
  * Anthropic《Writing effective tools》）。只识别资源类错误码；其它返回 null，由调用方回落通用文案。
  * 零业务词：只讲取数动作（缩窗 / 降基数 / 预聚合 / 降维度），不出现具体库表指标名。
@@ -131,7 +161,7 @@ export function classifyUpstreamError(text) {
   }
   // Code 115 / UNKNOWN_SETTING：我们自动追加的某 SETTINGS 项在目标 ClickHouse 版本不支持
   //（如 max_estimated_execution_cost 在部分版本不存在）——与查询逻辑无关，提示去掉该项即可。
-  if (/Code:\s*115\b|UNKNOWN_SETTING/i.test(t)) {
+  if (isUnknownSettingError(t)) {
     return [
       "推断：设置不被识别（Code 115 / UNKNOWN_SETTING）——我们自动追加的某个 SETTINGS 项，当前 ClickHouse 版本不支持" +
         "（常见如 max_estimated_execution_cost 在部分版本不存在，报错里 Maybe you meant … 会给出替代项）。",

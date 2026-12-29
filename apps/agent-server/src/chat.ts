@@ -7,7 +7,7 @@
 //         子代理（task 工具：独立上下文 + 最小工具集 + 只回摘要）。
 import type { ArtifactSpec, ChatEvent, ClarifyOption, RiskLevel, TodoItem } from "@bx/shared";
 import { config, defaultModel, getModel, listModels, type ModelEntry } from "./config.js";
-import { BUILTIN_RISK, BUILTIN_SERVER, builtinToolSpecs, CONVERSATION_STATE_TOOLS, execBuiltin, TOOL_SEARCH_NAME, WORKSPACE_FILE_WRITE_TOOLS, type BuiltinHooks } from "./builtins.js";
+import { BUILTIN_RISK, BUILTIN_SERVER, builtinToolSpecs, CONVERSATION_STATE_TOOLS, execBuiltin, TOOL_SEARCH_NAME, WORKSPACE_FILE_WRITE_TOOLS, type BuiltinHooks, type BuiltinOutcome } from "./builtins.js";
 import { admitDirectListCall, releaseDirectListCall, rememberDirectListPage } from "./list-page-gate.js";
 import { extractListRows, listResponseHasMore, normalizeTimeZone } from "./list-count.js";
 import { toolCodeDenied } from "./tool-code.js";
@@ -57,10 +57,10 @@ import {
 import { healthOrderEnabled, healthTier, orderByHealth, readModelHealth, type ModelHealth } from "./model-health.js";
 import { classifyToolFailure, KIND_LABEL, ToolHealthWindow, type ToolErrorKind } from "./tool-failure.js";
 import { repeatBudgetNotice, repeatBudgetStop, repeatEscalation, repeatStopNotice, forceSynthesisByToolCallTotal, REPEAT_STOP_AFTER } from "./repeat-budget.js";
-import { callMcpTool, collectToolsDetailed, type McpToolInfo } from "./mcp/hub.js";
+import { callMcpTool, collectToolsDetailed, type McpCallResult, type McpToolInfo } from "./mcp/hub.js";
 import { getServer, loadServers } from "./mcp/config.js";
 import { annotateMcpToolSpec, applyPathDefaults, compactToolSchema, pathDefaultsForTool } from "./mcp/path-defaults.js";
-import { confirmIgnoresFullAccess, isHardDenied, resolveToolRisk, subagentMayExecute, verdictNeedsConfirm } from "./risk.js";
+import { confirmIgnoresFullAccess, isHardDenied, MCP_PREFIX, resolveToolRisk, subagentMayExecute, verdictNeedsConfirm } from "./risk.js";
 import { classifyRecall, orderByRecallCost } from "./tool-result-governance.js";
 import type { ToolHandle } from "./session.js";
 import { buildSystemPrompt, SUBAGENT_PROMPT, type SystemPrompt, type ToolingStatus } from "./system-prompt.js";
@@ -1322,8 +1322,17 @@ const OWN_BUSINESS_TOOL_SCOPE =
 /** 自有业务连接器对应的技能目录。未读全文前不允许执行，避免模型只看工具说明就把专名送进这个库。 */
 export const OWN_BUSINESS_SKILL = "business-data-query";
 
+/** 自有业务（BI）MCP 命名空间前缀，统一由 risk.ts 的 MCP_PREFIX 派生（P1-5）。 */
+const BI_MCP_PREFIX = `${MCP_PREFIX}bi__`;
+
+/** P1-9：工具执行期异常转成的失败结果文本，口径与 MCP isError:true 一致（执行过但报错）。 */
+export function toolExecutionFailureText(toolName: string, err: unknown): string {
+  const message = String((err as Error)?.message || err || "未知异常");
+  return `工具 ${toolName} 执行异常：${message}`;
+}
+
 export function ownBusinessToolRefusal(toolName: string, skillsRead: ReadonlySet<string>): string | null {
-  if (!toolName.startsWith("mcp__bi__")) return null;
+  if (!toolName.startsWith(BI_MCP_PREFIX)) return null;
   if (skillsRead.has(OWN_BUSINESS_SKILL)) return null;
   return (
     "未执行——这是工具门禁拦截，不是查询失败，库里也并不是没有数据。" +
@@ -1333,17 +1342,17 @@ export function ownBusinessToolRefusal(toolName: string, skillsRead: ReadonlySet
   );
 }
 
-// BI 工具按「取数 / 探索」分类（P0-B·4：预算分离）。仅 `mcp__bi__` 域参与分类，
+// BI 工具按「取数 / 探索」分类（P0-B·4：预算分离）。仅 BI_MCP_PREFIX 域参与分类，
 // 其它域（web_search、子代理等）既不占取数预算也不占探索预算，只计入总统计。
 const BI_EXPLORE_TOOL_RE =
   /(?:get_database_schema|get_field_values|list_databases|search_columns|list_cards|get_card|describe|information_schema|get_table|get_tables)\b/i;
 const BI_DATA_TOOL_RE = /(?:run_native_query|execute_sql|run_query|run_sql|query)\b/i;
 
 export function isBiExploreTool(name: string): boolean {
-  return name.startsWith("mcp__bi__") && BI_EXPLORE_TOOL_RE.test(name);
+  return name.startsWith(BI_MCP_PREFIX) && BI_EXPLORE_TOOL_RE.test(name);
 }
 export function isBiDataTool(name: string): boolean {
-  return name.startsWith("mcp__bi__") && BI_DATA_TOOL_RE.test(name);
+  return name.startsWith(BI_MCP_PREFIX) && BI_DATA_TOOL_RE.test(name);
 }
 
 /**
@@ -1403,7 +1412,7 @@ export function ownBusinessNameRefusal(
   skillsRead: ReadonlySet<string> = new Set(),
 ): string | null {
   if (usedWebSearch) return null;
-  if (!toolName.startsWith("mcp__bi__")) return null;
+  if (!toolName.startsWith(BI_MCP_PREFIX)) return null;
   // 读过「业务取数」技能 = 模型已有选源判断依据（工具说明 + 技能纪律），此时信任模型自行判断内外部、
   // 不再用「用户原话词形」硬拦——词形猜意图脆弱，会把带表名/字段名的内部取数误判成外部专名（2026-10-16 端到端实测复现）。
   // 仅在模型尚未读技能（无判断依据）时，才保留专名提示兜底，防止没读技能就拿业务库搜外部专名。
@@ -2440,17 +2449,24 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
       return { ok: false, text: `代码里只能调用只读且免确认的工具（${name}：${verdict.reason}）` };
     }
     const argsJson = countArgs(name, JSON.stringify(args ?? {}));
-    const builtin = await execBuiltin(
-      name,
-      argsJson,
-      ctx.conversationId,
-      ctx.namespace,
-      ctx.ownerKey,
-      ctx.signal,
-      codeHooks,
-      ctx.timeZone,
-      ctx.locale,
-    );
+    let builtin: BuiltinOutcome | null;
+    try {
+      builtin = await execBuiltin(
+        name,
+        argsJson,
+        ctx.conversationId,
+        ctx.namespace,
+        ctx.ownerKey,
+        ctx.signal,
+        codeHooks,
+        ctx.timeZone,
+        ctx.locale,
+      );
+    } catch (err) {
+      // P1-9：执行期异常不得逃逸 runLoop，转成「执行过但失败」结果回灌。
+      console.error(`[chat:tool] ${name} 执行异常：${String((err as Error)?.message || err)}`);
+      return { ok: false, text: toolExecutionFailureText(name, err) };
+    }
     if (builtin) {
       if (name === "read_skill" && builtin.ok) rememberSkillRead(skillsRead, args);
       return { ok: builtin.ok, text: builtin.text };
@@ -2458,12 +2474,24 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
     const outOfScope = mcpScopeRefusal(name);
     if (outOfScope) return { ok: false, text: outOfScope };
     hydrateDeferred(name);
-    const sendRefusal =
-      ctx.namespace === "support"
-        ? await visitorSendRefusal(name, mcpArgs(name, argsJson), jevOpts(ctx))
-        : null;
+    let sendRefusal: string | null;
+    try {
+      sendRefusal =
+        ctx.namespace === "support"
+          ? await visitorSendRefusal(name, mcpArgs(name, argsJson), jevOpts(ctx))
+          : null;
+    } catch (err) {
+      console.error(`[chat:tool] ${name} 客服代发判定异常：${String((err as Error)?.message || err)}`);
+      return { ok: false, text: toolExecutionFailureText(name, err) };
+    }
     if (sendRefusal) return { ok: false, text: sendRefusal };
-    const result = await callMcpTool(name, mcpArgs(name, argsJson), ctx.signal);
+    let result: McpCallResult;
+    try {
+      result = await callMcpTool(name, mcpArgs(name, argsJson), ctx.signal);
+    } catch (err) {
+      console.error(`[chat:tool] ${name} MCP 调用异常：${String((err as Error)?.message || err)}`);
+      return { ok: false, text: toolExecutionFailureText(name, err) };
+    }
     return { ok: !result.isError, text: (result.isError ? friendlySendFailure(name, result.text) : result.text) + (nameHint ? "\n\n" + nameHint : "") };
   };
   const codeHooks: BuiltinHooks = { callTool: (name, args) => callToolFromCode(name, args), admitMcp: admitInnerMcp };
@@ -3171,17 +3199,24 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
         console.log(`[chat:repeat] ${c.name} 累计 ${repeatTotal} 次，达到上限 ${REPEAT_STOP_AFTER}，本次不再执行`);
         return { ok: false, rawText: repeatStopNotice(c.name, repeatTotal, REPEAT_STOP_AFTER), executed: false };
       }
-      const builtin = await execBuiltin(
-        c.name,
-        countArgs(c.name, c.argsJson),
-        ctx.conversationId,
-        ctx.namespace,
-        ctx.ownerKey,
-        ctx.signal,
-        codeHooks,
-        ctx.timeZone,
-        ctx.locale,
-      );
+      let builtin: BuiltinOutcome | null;
+      try {
+        builtin = await execBuiltin(
+          c.name,
+          countArgs(c.name, c.argsJson),
+          ctx.conversationId,
+          ctx.namespace,
+          ctx.ownerKey,
+          ctx.signal,
+          codeHooks,
+          ctx.timeZone,
+          ctx.locale,
+        );
+      } catch (err) {
+        console.error(`[chat:tool] ${c.name} 执行异常：${String((err as Error)?.message || err)}`);
+        if (c.name.startsWith(BI_MCP_PREFIX)) ownBusinessExecuted = true;
+        return { ok: false, rawText: toolExecutionFailureText(c.name, err), executed: true, startedAt };
+      }
       if (builtin) {
         if (c.name === "read_skill" && builtin.ok) rememberSkillRead(skillsRead, safeJsonParse(c.argsJson));
         return {
@@ -3206,14 +3241,33 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
       const refused = admitDirectListCall(c.name, c.argsJson, directListSeen);
       if (refused) return { ok: false, rawText: refused, executed: false };
       hydrateDeferred(c.name);
-      const sendRefusal =
-        ctx.namespace === "support"
-          ? await visitorSendRefusal(c.name, mcpArgs(c.name, c.argsJson), jevOpts(ctx))
-          : null;
+      let sendRefusal: string | null;
+      try {
+        sendRefusal =
+          ctx.namespace === "support"
+            ? await visitorSendRefusal(c.name, mcpArgs(c.name, c.argsJson), jevOpts(ctx))
+            : null;
+      } catch (err) {
+        console.error(`[chat:tool] ${c.name} 客服代发判定异常：${String((err as Error)?.message || err)}`);
+        if (c.name.startsWith(BI_MCP_PREFIX)) ownBusinessExecuted = true;
+        return { ok: false, rawText: toolExecutionFailureText(c.name, err), executed: true, startedAt };
+      }
       if (sendRefusal) return { ok: false, rawText: sendRefusal, executed: false };
-      const result = await callMcpTool(c.name, mcpArgs(c.name, c.argsJson), ctx.signal);
+      let result: McpCallResult;
+      try {
+        result = await callMcpTool(c.name, mcpArgs(c.name, c.argsJson), ctx.signal);
+      } catch (err) {
+        console.error(`[chat:tool] ${c.name} MCP 调用异常：${String((err as Error)?.message || err)}`);
+        if (c.name.startsWith(BI_MCP_PREFIX)) ownBusinessExecuted = true;
+        return {
+          ok: false,
+          rawText: toolExecutionFailureText(c.name, err) + (nameHint ? "\n\n" + nameHint : ""),
+          executed: true,
+          startedAt,
+        };
+      }
       // 真正调到 MCP 就算执行过（即便上游报错），否则失败会被当成「没查过」而触发错误重试/检索。
-      if (c.name.startsWith("mcp__bi__")) ownBusinessExecuted = true;
+      if (c.name.startsWith(BI_MCP_PREFIX)) ownBusinessExecuted = true;
       if (result.isError) releaseDirectListCall(c.name, c.argsJson, directListSeen);
       else rememberDirectListPage(c.name, c.argsJson, result.text, directListSeen);
       return {
@@ -3792,17 +3846,24 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
       const toolStart = Date.now();
       executedSigs.add(sig);
       roundExecuted.push(sig);
-      const builtin = await execBuiltin(
-        call.name,
-        countArgs(call.name, call.argsJson),
-        ctx.conversationId,
-        ctx.namespace,
-        ctx.ownerKey,
-        ctx.signal,
-        codeHooks,
-        ctx.timeZone,
-        ctx.locale,
-      );
+      let builtin: BuiltinOutcome | null;
+      try {
+        builtin = await execBuiltin(
+          call.name,
+          countArgs(call.name, call.argsJson),
+          ctx.conversationId,
+          ctx.namespace,
+          ctx.ownerKey,
+          ctx.signal,
+          codeHooks,
+          ctx.timeZone,
+          ctx.locale,
+        );
+      } catch (err) {
+        console.error(`[chat:tool] ${call.name} 执行异常：${String((err as Error)?.message || err)}`);
+        if (call.name.startsWith(BI_MCP_PREFIX)) ownBusinessExecuted = true;
+        builtin = { ok: false, text: toolExecutionFailureText(call.name, err) };
+      }
       // executed=false 表示并未真正执行（定时运行拒绝等）——不计入失败熔断。
       let executed = true;
       if (builtin) {
@@ -3876,17 +3937,32 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
           executed = false;
         } else {
           hydrateDeferred(call.name);
-          const sendRefusal =
-            ctx.namespace === "support" ? await visitorSendRefusal(call.name, mcpArgs(call.name, call.argsJson), jevOpts(ctx)) : null;
+          let sendRefusal: string | null;
+          let sendThrew = false;
+          try {
+            sendRefusal =
+              ctx.namespace === "support" ? await visitorSendRefusal(call.name, mcpArgs(call.name, call.argsJson), jevOpts(ctx)) : null;
+          } catch (err) {
+            console.error(`[chat:tool] ${call.name} 客服代发判定异常：${String((err as Error)?.message || err)}`);
+            sendRefusal = toolExecutionFailureText(call.name, err);
+            sendThrew = true;
+          }
           if (sendRefusal) {
             ok = false;
             rawText = sendRefusal;
-            executed = false;
+            // 真正的代发拒绝 = 未执行（executed=false）；判定异常属执行期故障，executed 保持 true。
+            if (!sendThrew) executed = false;
           } else {
-            const result = await callMcpTool(call.name, mcpArgs(call.name, call.argsJson), ctx.signal);
+            let result: McpCallResult;
+            try {
+              result = await callMcpTool(call.name, mcpArgs(call.name, call.argsJson), ctx.signal);
+            } catch (err) {
+              console.error(`[chat:tool] ${call.name} MCP 调用异常：${String((err as Error)?.message || err)}`);
+              result = { isError: true, text: toolExecutionFailureText(call.name, err) };
+            }
             ok = !result.isError;
             rawText = (result.isError ? friendlySendFailure(call.name, result.text) : result.text) + (nameHint ? "\n\n" + nameHint : "");
-            if (call.name.startsWith("mcp__bi__")) ownBusinessExecuted = true;
+            if (call.name.startsWith(BI_MCP_PREFIX)) ownBusinessExecuted = true;
             if (result.isError) releaseDirectListCall(call.name, call.argsJson, directListSeen);
             else rememberDirectListPage(call.name, call.argsJson, result.text, directListSeen);
           }

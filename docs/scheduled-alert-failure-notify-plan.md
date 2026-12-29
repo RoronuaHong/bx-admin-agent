@@ -40,7 +40,7 @@
 | 本期结果 | 运行记录 | 钉钉 |
 |---|---|---|
 | `[SPIKE]` | 成功，标记 SPIKE | 每期都推 |
-| `[NORMAL]` | 成功，标记 NORMAL | 不推。告警中连续 2 期推「已恢复」 |
+| `[NORMAL]` | 成功，标记 NORMAL | 不推。告警中连续 2 期推「已恢复」；若此前连续 `NO_DATA` 已推过「检查失效」（`staleNotifiedAt` 有值）且本期首次取到数据，推一条「已恢复取数」并清零 `staleNotifiedAt` / `noDataStreak`。单次 `NO_DATA` 抖动不推，避免每期刷屏 |
 | `[NO_DATA]` | 成功，标记 NO_DATA | 不推。保留 firing |
 | 没有结论文本，或模型调用失败后收束 | **失败**（不改成成功，也不写成 NO_DATA） | 见下面的失败态 |
 

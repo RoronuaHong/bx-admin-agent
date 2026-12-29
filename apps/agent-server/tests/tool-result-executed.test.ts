@@ -82,8 +82,15 @@ test("[E3] 真正执行过的分支必须 executed:true 或透传 out.executed",
 test("[E4] 自有业务工具「查过」只看真实执行，不看点名", () => {
   expect(CHAT, "usedOwnBusiness 已废弃，不得重新声明").not.toMatch(/\blet usedOwnBusiness\b/);
   expect(CHAT, "不得再按点名把 BI 记成查过").not.toMatch(/\busedOwnBusiness = true\b/);
-  // 串行 + 并行两条 MCP 路径都要在真正调用后置位（上游失败也算执行过）。
-  expect((CHAT.match(/if \(c\.name\.startsWith\("mcp__bi__"\)\) ownBusinessExecuted = true/g) || []).length).toBe(1);
-  expect((CHAT.match(/if \(call\.name\.startsWith\("mcp__bi__"\)\) ownBusinessExecuted = true/g) || []).length).toBe(1);
+  // 前缀统一由 risk.ts 的 MCP_PREFIX 派生（P1-5），不得再硬编码 mcp__bi__。
+  expect(CHAT, "BI_MCP_PREFIX 必须由 MCP_PREFIX 派生").toMatch(/const BI_MCP_PREFIX = `\$\{MCP_PREFIX\}bi__`;/);
+  expect(CHAT, "不得再硬编码 mcp__bi__").not.toMatch(/mcp__bi__/);
+  // 串行 + 并行两条 MCP 路径都要在真正调用后置位（上游失败也算执行过；P1-9 的异常 catch 同样置位）。
+  expect(CHAT, "并行 MCP 路径调用后置位").toMatch(
+    /await callMcpTool\(c\.name[\s\S]{0,600}?c\.name\.startsWith\(BI_MCP_PREFIX\)\) ownBusinessExecuted = true/,
+  );
+  expect(CHAT, "串行 MCP 路径调用后置位").toMatch(
+    /await callMcpTool\(call\.name[\s\S]{0,600}?call\.name\.startsWith\(BI_MCP_PREFIX\)\) ownBusinessExecuted = true/,
+  );
   expect((CHAT.match(/ownBusinessExecuted &&/g) || []).length).toBeGreaterThanOrEqual(3);
 });

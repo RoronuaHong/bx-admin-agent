@@ -6,6 +6,7 @@ import {
   ALERT_MIN_TIGHT_MS,
   ALERT_FAIL_REPEAT_MS,
   ALERT_NO_DATA_STALE_RUNS,
+  commitAlertDataResumedNotice,
   commitAlertFailureNotice,
   commitAlertStaleNotice,
   decideAlertDelivery,
@@ -420,6 +421,57 @@ test("decideAlertDelivery：连续 2 期 NORMAL 才恢复；NO_DATA 打断计数
   const n2b = decideAlertDelivery({ marker: "NORMAL", alertState: n2a.nextState });
   expect(n2b.kind).toBe("recovered");
   expect(n2b.nextState.firing).toBe(false);
+});
+
+test("连续 NO_DATA 后首次拿到数据：NORMAL 推 data_resumed，之后不再刷屏", () => {
+  const t0 = 1_700_000_000_000;
+  const one = decideAlertDelivery({ marker: "NO_DATA", now: t0 });
+  const two = decideAlertDelivery({ marker: "NO_DATA", alertState: one.nextState, now: t0 + 60_000 });
+  const three = decideAlertDelivery({ marker: "NO_DATA", alertState: two.nextState, now: t0 + 120_000 });
+  expect(three.kind).toBe("stale");
+
+  const back = decideAlertDelivery({ marker: "NORMAL", alertState: three.nextState, now: t0 + 180_000 });
+  expect(back.kind).toBe("data_resumed");
+  expect(back.nextState.noDataStreak).toBeUndefined();
+  expect(back.nextState.staleNotifiedAt).toBeUndefined();
+  expect(back.nextState.firing).toBe(false);
+
+  const next = decideAlertDelivery({ marker: "NORMAL", alertState: back.nextState, now: t0 + 240_000 });
+  expect(next.kind).toBe("skip");
+});
+
+test("连续 NO_DATA 后首次拿到 SPIKE：仍按 spike 推并清零无数据计数", () => {
+  const t0 = 1_700_000_000_000;
+  const one = decideAlertDelivery({ marker: "NO_DATA", now: t0 });
+  const back = decideAlertDelivery({ marker: "SPIKE", alertState: one.nextState, now: t0 + 60_000 });
+  expect(back.kind).toBe("spike");
+  expect(back.nextState.firing).toBe(true);
+  expect(back.nextState.noDataStreak).toBeUndefined();
+  expect(back.nextState.staleNotifiedAt).toBeUndefined();
+});
+
+test("告警中连续 NO_DATA 已推检查失效后，首个 NORMAL 推恢复取数，下一期 NORMAL 才推业务恢复", () => {
+  const firing = { firing: true, lastAlertAt: 1, normalStreak: 0 };
+  const one = decideAlertDelivery({ marker: "NO_DATA", alertState: firing });
+  const two = decideAlertDelivery({ marker: "NO_DATA", alertState: one.nextState });
+  const nodata = decideAlertDelivery({ marker: "NO_DATA", alertState: two.nextState });
+  expect(nodata.kind).toBe("stale");
+  expect(nodata.nextState.firing).toBe(true);
+  const resumed = decideAlertDelivery({ marker: "NORMAL", alertState: nodata.nextState });
+  expect(resumed.kind).toBe("data_resumed");
+  expect(resumed.nextState.firing).toBe(true);
+  expect(resumed.nextState.normalStreak).toBe(1);
+  const recovered = decideAlertDelivery({ marker: "NORMAL", alertState: resumed.nextState });
+  expect(recovered.kind).toBe("recovered");
+  expect(recovered.nextState.firing).toBe(false);
+});
+
+test("commitAlertDataResumedNotice：恢复通知没发出去时保留 noDataStreak，下一期再试", () => {
+  const previous = { firing: false, noDataStreak: 3, staleNotifiedAt: 100 };
+  const decided = { firing: false };
+  expect(commitAlertDataResumedNotice(decided, previous, false)).toEqual(previous);
+  expect(commitAlertDataResumedNotice(decided, previous, true)).toEqual(decided);
+  expect(commitAlertDataResumedNotice(decided, undefined, false)).toEqual(decided);
 });
 
 test("SCHEDULE_ALERT_GUIDE：禁止出图/导出/截断估数，要求首行标记与短窗口", async () => {

@@ -261,6 +261,18 @@
 
 ## 六、近期审查修复批次
 
+### 2026-12-28 中风险档 A 前 4 项闭环（未提交）
+- **定位**：低风险档完成后，多 Agent 并行核查源码/测试门禁（尤其 `query: true` 恰好 4 处、`appendClickHouseSettings(` 等 `runSql` 字面链、文案禁词）再逐项落地，零功能回归。
+- **状态**：4 项全部改完并补回归测试；server 1156/1156（219 文件）、`pnpm type-check` 0、`pnpm build` 成功、改动文件 lint 0 error；工作区改动**未提交**。
+- **明细**：[`OPEN_ITEMS.md`](./OPEN_ITEMS.md) §0「2026-12-28 中风险档 A 前 4 项闭环」；状态行同步 [`GUARDRAIL_REMEDIATION_ROADMAP.md`](./agent/GUARDRAIL_REMEDIATION_ROADMAP.md) §一/§四/批次 1/批次 6、[`OUTPUT_BEST_PRACTICE_ALIGNMENT.md`](./agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md) 总表 S4/O3 + §二 O3、[`OPEN_ITEMS.md`](./OPEN_ITEMS.md) §9 表格。
+- **仍未做**：P1-11 卡片直查后门、纯小写单词降 warn、gold SQL 静态校验、O1/O4/O5、O3 结构化明细求和、外部阻塞（业务签字/DBA/连库）。
+
+### 2026-12-28 低风险档 6 项闭环（未提交）
+- **定位**：先清 `OPEN_ITEMS.md §9` 的低风险护栏/输出质量项，3 组并行核查源码后落地。
+- **状态**：6 项全部改完并补 2 个测试文件；server 1146/1146、web 110/110、`pnpm type-check` 0、`pnpm build` 成功、改动文件 lint 0 error；工作区改动**未提交**。
+- **明细**：[`OPEN_ITEMS.md`](./OPEN_ITEMS.md) §0「2026-12-28 低风险档 6 项闭环」；状态行已同步 [`GUARDRAIL_REMEDIATION_ROADMAP.md`](./agent/GUARDRAIL_REMEDIATION_ROADMAP.md) §一/§四/§五、[`OUTPUT_BEST_PRACTICE_ALIGNMENT.md`](./agent/OUTPUT_BEST_PRACTICE_ALIGNMENT.md) 总表+§一~§四、[`OPEN_ITEMS.md`](./OPEN_ITEMS.md) §9 表格。
+- **仍未做**：护栏批次 1（P0-1/P0-2 重试/P1-11）、纯小写单词降 warn、`hasDateWindow` 限 WHERE、gold SQL 静态校验、O1/O3/O4/O5、DBA P0 五项、业务签字与真机复算（见 `OPEN_ITEMS.md`）。
+
 ### 2026-11-23 两轮代码质量复核（未提交）
 - **定位**：上周（2026-11-16～11-22）改动 + 顺带查到的旧缺陷的代码审查与修复登记入口。
 - **状态**：9 类缺陷已改，type-check / web 64 例 / server 141 文件 / build / diff-check 全绿；改动仍在工作区，**未提交**。

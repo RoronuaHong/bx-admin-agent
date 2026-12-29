@@ -595,7 +595,7 @@ test("[N] 启动确认：不论本次是否破线，正文都说明已启动，�
   });
   expect(normal.title).toBe("印度客服对话量预警 · 手动执行 · 预警已启动");
   expect(normal.body).toContain("预警已启动");
-  expect(normal.body).toContain("之后只在异常时推送");
+  expect(normal.body).toContain("之后只在异常，或从无数据恢复取数时推送");
   expect(normal.body).toContain("🟢 正常");
   expect(normal.body.indexOf("预警已启动。")).toBeLessThan(normal.body.indexOf("🟢 正常"));
   expect(normal.body).toContain("触发：手动执行");
@@ -651,4 +651,48 @@ test("[BM] 正文只有协议标记时补一句说明，不让收件人只看到
   const withReason = buildScheduleDelivery({ prompt: "p", status: "success", text: "[NO_DATA] 数据源超时", conversationId: "c1" });
   expect(withReason.body).toContain("数据源超时");
   expect(withReason.body).not.toContain("没有判断是否破线");
+});
+
+test("[DR] 从连续无数据恢复取数：状态用「已恢复取数」，正文说明此前无数据期数并带本次结论", () => {
+  const msg = buildScheduleDelivery({
+    name: "印度客服对话量预警",
+    prompt: "检查",
+    status: "data_resumed",
+    text: "[NORMAL]\n- 当前数量：120，计数完整",
+    conversationId: "c",
+    locale: "zh",
+    dataResumedFrom: 3,
+  });
+  expect(msg.title).toBe("印度客服对话量预警 · 已恢复取数");
+  expect(msg.body).toContain("🟢 已恢复取数");
+  expect(msg.body).toContain("此前连续 3 期没有取到可核对的数据，现已恢复取数");
+  expect(msg.body).toContain("🟢 正常");
+  expect(msg.body).toContain("当前数量：120");
+
+  // SPIKE 恢复取数时状态仍为「异常」，不掩盖破线，但同样说明此前无数据。
+  const spike = buildScheduleDelivery({
+    prompt: "检查",
+    status: "alert",
+    text: "[SPIKE]\n- 当前数量：420，计数完整",
+    conversationId: "c",
+    locale: "zh",
+    dataResumedFrom: 2,
+  });
+  expect(spike.title).toBe("检查 · 异常");
+  expect(spike.body).toContain("此前连续 2 期没有取到可核对的数据，现已恢复取数");
+  expect(spike.body).toContain("🔴 异常");
+
+  // 普通正常一期不带恢复说明。
+  const normal = buildScheduleDelivery({
+    prompt: "检查",
+    status: "success",
+    text: "[NORMAL]",
+    conversationId: "c",
+    locale: "zh",
+  });
+  expect(normal.body).not.toContain("现已恢复取数");
+
+  const en = buildScheduleDelivery({ prompt: "p", status: "data_resumed", text: "[NORMAL]", conversationId: "c", locale: "en" });
+  expect(en.title).toBe("p · Data resumed");
+  expect(en.body).toContain("data collection has resumed");
 });

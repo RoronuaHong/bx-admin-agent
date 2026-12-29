@@ -417,7 +417,7 @@ export function needsArmNotice(input: {
   return input.lastRunAt == null;
 }
 
-export type AlertDeliveryKind = "spike" | "recovered" | "skip" | "started" | "stale";
+export type AlertDeliveryKind = "spike" | "recovered" | "skip" | "started" | "stale" | "data_resumed";
 
 /** 同一失败态的再通知间隔。按跑完时刻算，不按 cron 拍数。 */
 export const ALERT_FAIL_REPEAT_MS = 60 * 60_000;
@@ -488,10 +488,13 @@ export function commitAlertFailureNotice(
  * 根据本期标记与任务上的 alertState 决定是否推送，并算出下一期状态。
  * - SPIKE：每期都推。同一条异常持续破线也会再发，不做时间去重。
  * - NORMAL：告警中连续 2 期才推「已恢复」。
+ * - 上一状态连续 NO_DATA（noDataStreak > 0）而本期拿到有效结论（SPIKE / NORMAL）：
+ *   推一条「恢复取数」——SPIKE 仍按 spike 推，NORMAL 用 data_resumed，避免无数据恢复后
+ *   在「仅异常时推送」策略下静默。这个是边沿触发，清零 noDataStreak 后不再重复刷屏。
  * - NO_DATA / 无标记：不推；NO_DATA 打断恢复计数，但不清除 firing。
  *   连续 ALERT_NO_DATA_STALE_RUNS 期后推「检查失效」，此后每 60 分钟最多再推一次。
  * - arming：启用后还没发过启动确认。本来会跳过的一期改成推「已启动」（不论是否破线）。
- *   已经是 SPIKE / 恢复的仍用原类型，由通知正文另附「已启动」。
+ *   已经是 SPIKE / 恢复 / 恢复取数的仍用原类型，由通知正文另附「已启动」。
  */
 export function decideAlertDelivery(input: {
   marker: AlertMarker | null;
@@ -505,6 +508,10 @@ export function decideAlertDelivery(input: {
   const firing = Boolean(prev.firing);
   const lastAlertAt = prev.lastAlertAt;
   const streak = Math.max(0, Number(prev.normalStreak) || 0);
+  // 只有此前因连续 NO_DATA 推过「检查失效」（staleNotifiedAt 有值），本期首次取到数据才补一条
+  // 「已恢复取数」。单次 NO_DATA→NORMAL 的数据抖动不推，避免数据源偶发空档时每期刷屏；
+  // 通知发出后 nextState 不带 staleNotifiedAt / noDataStreak，天然是一次性边沿。
+  const resumedOutage = prev.staleNotifiedAt !== undefined;
   const finish = (kind: AlertDeliveryKind, nextState: ScheduleAlertState) =>
     input.arming && kind === "skip" ? { kind: "started" as const, nextState } : { kind, nextState };
 
@@ -514,13 +521,21 @@ export function decideAlertDelivery(input: {
 
   if (input.marker === "NORMAL") {
     if (!firing) {
-      return finish("skip", { firing: false, ...(lastAlertAt !== undefined ? { lastAlertAt } : {}), normalStreak: 0 });
+      return finish(resumedOutage ? "data_resumed" : "skip", {
+        firing: false,
+        ...(lastAlertAt !== undefined ? { lastAlertAt } : {}),
+        normalStreak: 0,
+      });
     }
     const nextStreak = streak + 1;
     if (nextStreak >= 2) {
       return finish("recovered", { firing: false, ...(lastAlertAt !== undefined ? { lastAlertAt } : {}), normalStreak: 0 });
     }
-    return finish("skip", { firing: true, ...(lastAlertAt !== undefined ? { lastAlertAt } : {}), normalStreak: nextStreak });
+    return finish(resumedOutage ? "data_resumed" : "skip", {
+      firing: true,
+      ...(lastAlertAt !== undefined ? { lastAlertAt } : {}),
+      normalStreak: nextStreak,
+    });
   }
 
   // NO_DATA 或无法识别：打断恢复计数，保留 firing；持续无数据说明检查本身失效。
@@ -548,6 +563,20 @@ export function commitAlertStaleNotice(
   const next: ScheduleAlertState = { ...decided };
   if (previous?.staleNotifiedAt !== undefined) next.staleNotifiedAt = previous.staleNotifiedAt;
   else delete next.staleNotifiedAt;
+  return next;
+}
+
+/** 「恢复取数」没发出去时保留 noDataStreak，下一期仍会再试，避免恢复通知被通道故障吞掉。 */
+export function commitAlertDataResumedNotice(
+  decided: ScheduleAlertState,
+  previous: ScheduleAlertState | undefined,
+  sent: boolean,
+): ScheduleAlertState {
+  if (sent) return decided;
+  const next: ScheduleAlertState = { ...decided };
+  const streak = Math.max(0, Number(previous?.noDataStreak) || 0);
+  if (streak > 0) next.noDataStreak = streak;
+  if (previous?.staleNotifiedAt !== undefined) next.staleNotifiedAt = previous.staleNotifiedAt;
   return next;
 }
 

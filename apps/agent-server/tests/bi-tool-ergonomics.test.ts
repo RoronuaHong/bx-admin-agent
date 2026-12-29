@@ -131,10 +131,10 @@ test("[H] 适配器引用共享纯模块，不允许内联第二份实现", () =
 test("[I] 超时与延迟口径：成功才进样本、执行类调用才计入、上限封顶", () => {
   // 成功延迟采样只在 query 类调用上，且只记成功（res.ok）
   expect(ADAPTER).toContain("if (query && res.ok) queryLatency.record");
-  // 执行类调用带 query: true：get_field_values 的聚合查询 + runSql（run_native_query / execute_sql /
-  // query 的原生 SQL 分支共用）+ runCard（execute_query / query 的卡片分支共用）+
-  // search_columns 内部未暴露表核查（system.columns DISTINCT）+ search_values 取真实取值，共 5 处。
-  expect(ADAPTER.match(/query: true/g) || []).toHaveLength(5);
+  // 执行类调用带 query: true：runSql（run_native_query / execute_sql / query 的原生 SQL 分支 +
+  // get_field_values 归口共用）+ runCard（execute_query / query 的卡片分支共用）+
+  // search_columns 内部未暴露表核查（system.columns DISTINCT）+ search_values 取真实取值，共 4 处。
+  expect(ADAPTER.match(/query: true/g) || []).toHaveLength(4);
   expect(ADAPTER).toContain("async function runCard(");
   // 上限与派生都在
   expect(ADAPTER).toContain("BI_TIMEOUT_MAX_MS");
@@ -218,6 +218,27 @@ test("[M] 取数核心单一实现：runSql 被 run_native_query / execute_sql /
   // run_native_query 委托给 runSql（不重复内联只读校验 + 执行渲染）
   const rnq = ADAPTER.slice(ADAPTER.indexOf('name: "run_native_query"'), ADAPTER.indexOf('name: "list_cards"'));
   expect(rnq).toContain("return runSql(");
+});
+
+test("[U] get_field_values 兜底聚合归口 runSql（SQL 质量补项）：单一校验/SETTINGS/缓存链，不直连 /dataset", () => {
+  const at = ADAPTER.indexOf('name: "get_field_values"');
+  expect(at, "找不到 get_field_values").toBeGreaterThan(-1);
+  const next = ADAPTER.indexOf('name: "', at + 12);
+  const section = ADAPTER.slice(at, next === -1 ? undefined : next);
+  expect(section, "兜底聚合应经 runSql 归口").toContain("await runSql(wid, sql, cap, { data: true })");
+  expect(section, "不再直连 POST /dataset 绕过校验链").not.toContain('mb("/dataset"');
+  // runSql 自身含完整校验链
+  const body = ADAPTER.slice(ADAPTER.indexOf("async function runSql("), ADAPTER.indexOf("async function runCard("));
+  for (const gate of ["assertSql(", "appendClickHouseSettings(", "lintSummary(lintSql(", "buildQueryFeedback(", "queryCache.get(", "queryCache.set("]) {
+    expect(body, `runSql 缺少 ${gate}`).toContain(gate);
+  }
+  // P0-1 / P0-2：引擎门控 + wid 归一化 + Code 115 剥离 SETTINGS 重试一次
+  expect(body, "runSql 应归一化 wid").toContain("normalizeDatabaseId(database_id)");
+  expect(body, "仅 ClickHouse 系才追加 SETTINGS").toContain("isClickHouseEngine(engine)");
+  expect(body, "Code 115 自动剥离 SETTINGS 重试").toContain("isUnknownSettingError(upstream0)");
+  expect(body, "重试使用原 SQL（不带 SETTINGS）").toContain("candidates[i]");
+  // 补漏：重试后仅抑制 115 重复归因，241/307/394 等真实资源错误仍照常翻译。
+  expect(body, "重试后仅抑制 115 归因").toContain("retriedWithoutSettings && isUnknownSettingError(upstream) ? null : classifyUpstreamError(upstream)");
 });
 
 // ── 工具发现性（2026-10-15 复跑实测结论）────────────────────────────────────────

@@ -134,7 +134,14 @@ import { buildValueSearchSql, dimensionColumnsFromMeta } from "./bi-value-search
 // 静态体检（查表/聚合语句的效率实践）：与只读判定同一个「共享单源」思路——两侧共用一份，
 // 杜绝漂移。fail-open，只提示不拦（误杀合法探索语句比慢一点更糟）。
 import { lintSql, lintSummary } from "./sql-lint-common.mjs";
-import { appendClickHouseSettings, defaultClickHouseSettings, classifyUpstreamError } from "./bi-query-settings.mjs";
+import {
+  appendClickHouseSettings,
+  defaultClickHouseSettings,
+  classifyUpstreamError,
+  isClickHouseEngine,
+  isUnknownSettingError,
+  normalizeDatabaseId,
+} from "./bi-query-settings.mjs";
 import { createQueryCacheFromEnv } from "./bi-query-cache.mjs";
 import { buildColumnSearchSql } from "./metabase-column-search.mjs";
 import { renderTableMSchema, renderDatabaseMSchema } from "./metabase-mschema.mjs";
@@ -282,33 +289,61 @@ function clipCell(value) {
 // 只读硬校验 / 多语句拦截 / 口径护栏由 bi-query-guard.mjs 的 assertSql 统一提供；
 // 执行渲染 + 结构化反馈信号集中在此；任何「执行 SQL」的入口都必须经它，
 // 不允许再各自内联一份（那正是 src/sql-readonly-common.mjs 注释里警示的漂移来源）。
-async function runSql(database_id, sql, limit = 200) {
+async function runSql(database_id, sql, limit = 200, { data = false } = {}) {
   limit = clampQueryLimit(limit);
+  // P0-1：wid 归一化上提到 runSql 共用，消除 3 个 SQL 入口各自归一化的漂移。
+  const wid = normalizeDatabaseId(database_id);
   const check = assertSql(sql, { glossary: loadGlossary() });
   if (!check.ok) {
     // 校验拒绝也产出机读信号：errorKind=VALIDATION_REJECTED，可重试（改 SQL 后重试）。
     const fb = buildQueryFeedback({ ok: false, errorKind: "VALIDATION_REJECTED", hint: check.error });
     return json(`${check.error}\n\n${renderFeedbackLine(fb)}`, true);
   }
-  // 查询级资源护栏（P1）：在执行 SQL 末尾追加 SETTINGS（聚合/排序超阈值落盘、服务端超时掐断）。
-  // 这是第二道保险——即使 DBA 还没给 metabase_user 配 profile（P0），我们自己的查询也自带边界。
-  // 不改写 SQL 语义：原 SQL 仍用于回显与静态体检，只有发往 ClickHouse 的那份带 SETTINGS。
-  const execSql = appendClickHouseSettings(check.sql, defaultClickHouseSettings());
   // 结果缓存去重（文档 6.5.2）：相同 db + SQL + limit 的重复取数直接命中，跳过下游 POST /dataset。
-  const cached = queryCache.get(database_id, check.sql, limit);
+  const cached = queryCache.get(wid, check.sql, limit);
   if (cached) {
-    console.error(`[bi-metabase] 命中查询缓存，跳过重复下发（db=${database_id}，cache size=${queryCache.size()}）`);
-    return cached;
+    console.error(`[bi-metabase] 命中查询缓存，跳过重复下发（db=${wid}，cache size=${queryCache.size()}）`);
+    return data ? { ok: true, cols: cached.cols, rows: cached.rows, truncated: cached.truncated } : cached.text;
   }
-  const r = await mb("/dataset", {
-    method: "POST",
-    body: { database: database_id, type: "native", native: { query: execSql } },
-    query: true, // 成功耗时进自适应超时样本池（第 6 批）
-  });
+  // P0-1：先取 engine，仅 ClickHouse 系才追加 ClickHouse SETTINGS；未知/非 CK 不注入，
+  // 避免把 CK 语法打挂其它引擎（「一处全局注入打挂全部查询」事故根因）。
+  let engine = "";
+  try {
+    const meta = await getDatabaseMetadata(wid);
+    if (meta.ok) engine = meta.data?.engine || "";
+  } catch {
+    engine = "";
+  }
+  const execSql = isClickHouseEngine(engine)
+    ? appendClickHouseSettings(check.sql, defaultClickHouseSettings())
+    : check.sql;
+  // 查询级资源护栏（P1）：只改发往 ClickHouse 的那份 SQL，原 SQL 仍用于回显与静态体检，不改写语义。
+  // P0-2：若带 SETTINGS 的查询被 Code 115 / UNKNOWN_SETTING 拒绝，剥离 SETTINGS 用原 SQL 重试一次，
+  // 再失败则回落通用文案。重试复用同一处 mb("/dataset") 调用点，不新增延迟采样句柄。
+  let r = null;
+  let retriedWithoutSettings = false;
+  const candidates = execSql !== check.sql ? [execSql, check.sql] : [execSql];
+  for (let i = 0; i < candidates.length; i++) {
+    r = await mb("/dataset", {
+      method: "POST",
+      body: { database: wid, type: "native", native: { query: candidates[i] } },
+      query: true, // 成功耗时进自适应超时样本池（第 6 批）
+    });
+    if (r.ok) break;
+    const upstream0 = typeof r.data === "string" ? r.data : JSON.stringify(r.data);
+    if (i === 0 && candidates.length > 1 && isUnknownSettingError(upstream0)) {
+      retriedWithoutSettings = true;
+      console.error("[bi:settings] 检测到 Code 115 / UNKNOWN_SETTING，剥离自动追加的 SETTINGS 后重试一次");
+      continue;
+    }
+    break;
+  }
   if (!r.ok) {
     const upstream = typeof r.data === "string" ? r.data : JSON.stringify(r.data);
     // 资源类错误码（241 内存 / 307 扫描上限 / 394 超时）翻译成可操作提示；其它回落通用文案。
-    const classified = classifyUpstreamError(upstream);
+    // 已剥离 SETTINGS 重试仍是 115/UNKNOWN_SETTING 时，不再给「调 BI_CH_* 关掉某设置」的归因
+    //（SETTINGS 已剥离，那不是原因），回落通用；若第二次报的是 241/307/394 等真实资源错误，照常归因。
+    const classified = retriedWithoutSettings && isUnknownSettingError(upstream) ? null : classifyUpstreamError(upstream);
     const guidance = classified ?? [
       "本次没有拿到数据。按这个顺序改：",
       "① 对照报错里的字段/表名，用 get_database_schema 复核真实结构（别猜列名）；",
@@ -351,8 +386,9 @@ async function runSql(database_id, sql, limit = 200) {
   const head = [caliberWarn, lint].filter(Boolean).join("\n\n");
   const result = json(`${head ? `${head}\n\n` : ""}${echo}\n\n${lines.join("\n")}\n\n${renderFeedbackLine(feedback)}`);
   // 结果缓存去重（文档 6.5.2）：成功结果才入缓存，失败路径不缓存。
-  queryCache.set(database_id, check.sql, limit, result);
-  return result;
+  // 同时存结构化行列，供 data:true 调用方（如 get_field_values 归口）命中缓存时复用。
+  queryCache.set(wid, check.sql, limit, { text: result, cols, rows, truncated });
+  return data ? { ok: true, cols, rows, truncated } : result;
 }
 
 // 执行已保存卡片（execute_query / query 传 question_id 共用）：与 runSql 一样在末尾附结构化反馈行。
@@ -863,13 +899,11 @@ const TOOLS = [
       const sql =
         `SELECT ${col.name} AS value, COUNT(*) AS occurrences FROM (${inner}) AS sampled ` +
         `GROUP BY value ORDER BY COUNT(*) DESC LIMIT ${cap}`;
-      const res = await mb("/dataset", {
-        method: "POST",
-        body: { database: database_id, type: "native", native: { query: sql } },
-        query: true,
-      });
-      const payload = res.data?.data;
-      if (!res.ok || !payload || !Array.isArray(payload.cols)) {
+      // 归口 runSql：与原生取数共用 assertSql / SETTINGS / lintSummary / 缓存 / 反馈链（SQL 质量补项）。
+      // assertSql 硬拒时 runSql 返回 json(..., true)（无 ok），自然落到下面的 unavailable 分支。
+      const wid = normalizeDatabaseId(database_id);
+      const res = await runSql(wid, sql, cap, { data: true });
+      if (!res.ok || !Array.isArray(res.cols)) {
         return json(
           {
             ...hints,
@@ -879,7 +913,7 @@ const TOOLS = [
           true,
         );
       }
-      const rows = Array.isArray(payload.rows) ? payload.rows : [];
+      const rows = Array.isArray(res.rows) ? res.rows : [];
       const values = rows.map((row) => ({ value: clipValue(row[0] ?? null), occurrences: row[1] }));
       // 空值 / 空串必须显式点出来：它们是真实存在的取值，不是「没有数据」。
       const hasEmpty = rows.some((row) => row[0] === null || row[0] === "");

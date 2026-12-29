@@ -76,9 +76,12 @@ export function isDailyQuotaFailure(failure: string | null): boolean {
   );
 }
 
-/** 500 可能是短故障，冷却一个调度周期。402 / 未开通 / 鉴权失败按小时冷却。 */
+/** 500 / 404 是上游短故障，冷却一个调度周期。402 / 未开通 / 鉴权失败按小时冷却。 */
 export function modelDownCooldownMs(failure: string | null, now = Date.now()): number {
-  if (/model http 500\b/i.test(String(failure || ""))) return TRANSIENT_COOLDOWN_MS;
+  // 404 常见于 OpenRouter 上游 provider 临时故障（如 Function ... Not found），不是「未开通 / 鉴权」
+  // 的确定性失败；按 6h 冷却会把免费模型冻结大半天，让 DeepSeek 付费兜底长期顶上，违背「免费优先」。
+  // 与 500 同走瞬态短冷却档：仍立刻切下一个候选，但额度恢复后很快能回到候选链。
+  if (/model http (404|500)\b/i.test(String(failure || ""))) return TRANSIENT_COOLDOWN_MS;
   if (isDailyQuotaFailure(failure)) return dailyQuotaCooldownMs(now);
   if (/model http 429\b/i.test(String(failure || ""))) return rateLimitCooldownMs();
   return QUOTA_COOLDOWN_MS;

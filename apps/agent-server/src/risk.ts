@@ -35,7 +35,7 @@ export function unknownToolPolicy(): UnknownToolPolicy {
   return raw === "deny" || raw === "allow" ? (raw as UnknownToolPolicy) : "confirm";
 }
 
-const MCP_PREFIX = "mcp__";
+export const MCP_PREFIX = "mcp__";
 
 function unknownVerdict(reason: string, serverId?: string): RiskVerdict {
   const policy = unknownToolPolicy();

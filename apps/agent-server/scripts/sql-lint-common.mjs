@@ -48,17 +48,66 @@ function stripNoise(sql) {
 const LONG_WINDOW_DAYS = 14;
 
 /**
- * 判断 SQL 是否带了「时间窗」过滤（用于资源类规则：无窗 / 长窗的重聚合是内存杀手）。
- * 只认结构：BETWEEN 'YYYY-MM-DD' AND 'YYYY-MM-DD'，或裸列与日期字面量的比较（>= / <= / =）。
- * 返回 { bounded, days }：
- *   · bounded=false  → 完全没有日期范围过滤（视为无窗，最危险）；
- *   · days=Infinity  → 有比较但无明确上界（如 col >= '2026-10-09'），仍视为长窗；
- *   · days=数字      → BETWEEN 的跨度天数（< 阈值算短窗、安全）。
+ * 抽取 SQL 中**所有** WHERE 作用域（含 CTE / 派生表 / 子查询 / UNION 各分支），保留日期字面量。
+ * 输入应为 stripComments 后的文本（保留字符串字面量）——不能传 stripNoise 的结果，
+ * 否则 'YYYY-MM-DD' 会被抹成 ''，短窗被误判成无窗。
+ * 括号深度 + 字符串字面量状态机：子查询里的 GROUP BY/ORDER BY 不会提前截断外层 WHERE，
+ * 引号内的 'group by' 字样也不会误触发截断。
  */
-function hasDateWindow(input) {
-  // 在「只去注释、保留字符串字面量」的文本上判定——否则 stripNoise 会把 'YYYY-MM-DD' 抹成 ''，
-  // 短窗口会被误判成「无时间窗」。与 lintSql 主体里 stripNoise 的口径分离。
-  const sql = stripComments(String(input ?? ""));
+function whereScopesOf(sql) {
+  const s = String(sql ?? "");
+  const n = s.length;
+  const depthAt = new Int32Array(n + 1);
+  const inQuoteAt = new Uint8Array(n + 1);
+  let depth = 0;
+  let quote = "";
+  for (let i = 0; i < n; i++) {
+    const ch = s[i];
+    depthAt[i] = depth;
+    if (quote) {
+      inQuoteAt[i] = 1;
+      if (ch === "\\" && quote === "'") {
+        // 转义引号：整对跳过，不退出字符串状态。
+        i++;
+        if (i < n) { depthAt[i] = depth; inQuoteAt[i] = 1; }
+        continue;
+      }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") { quote = ch; inQuoteAt[i] = 1; continue; }
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+  }
+  depthAt[n] = depth;
+  // 顶层子句结束边界（仅在与 where 相同括号深度生效）。
+  const STOP = /^(?:group\s+by|order\s+by|limit|having|union|window|settings|qualify|format|offset|into)\b/i;
+  const scopes = [];
+  const whereRe = /\bwhere\b/gi;
+  let m;
+  while ((m = whereRe.exec(s))) {
+    if (inQuoteAt[m.index]) continue; // 字面量里的 "where" 不是关键字
+    const start = m.index + m[0].length;
+    const startDepth = depthAt[m.index];
+    let end = n;
+    for (let i = start; i < n; i++) {
+      if (inQuoteAt[i]) continue; // 字面量内的 'group by'/'where' 等字样不作子句边界
+      if (depthAt[i] < startDepth || (depthAt[i] === startDepth && STOP.test(s.slice(i, i + 16)))) {
+        end = i;
+        break;
+      }
+    }
+    const scope = s.slice(start, end);
+    if (scope.trim()) scopes.push(scope);
+  }
+  return scopes;
+}
+
+/**
+ * 单个 WHERE 作用域内的日期窗判定（判据与合并跨度逻辑保持原样）。
+ * 只认结构：BETWEEN 'YYYY-MM-DD' AND 'YYYY-MM-DD'，或裸列与日期字面量的比较（>= / <= / =）。
+ */
+function dateWindowInScope(sql) {
   const between = /\bbetween\s+'(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?)'\s+and\s+'(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?)'/i.exec(sql);
   if (between) {
     const a = Date.parse(between[1]);
@@ -93,6 +142,63 @@ function hasDateWindow(input) {
   }
   if (lowers.length || uppers.length) return { bounded: true, days: Infinity }; // 单边：无明确上界
   return { bounded: false, days: Infinity };
+}
+
+/** 按顶层（括号深度 0、非字面量）UNION [ALL] 拆分支，每个分支独立扫描。 */
+function splitTopLevelUnion(sql) {
+  const n = sql.length;
+  const depthAt = new Int32Array(n + 1);
+  const inQuoteAt = new Uint8Array(n + 1);
+  let depth = 0;
+  let quote = "";
+  for (let i = 0; i < n; i++) {
+    const ch = sql[i];
+    depthAt[i] = depth;
+    if (quote) {
+      inQuoteAt[i] = 1;
+      if (ch === "\\" && quote === "'") { i++; if (i < n) { depthAt[i] = depth; inQuoteAt[i] = 1; } continue; }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") { quote = ch; inQuoteAt[i] = 1; continue; }
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+  }
+  depthAt[n] = depth;
+  const cuts = [0];
+  const re = /\bunion\b(?:\s+all)?/gi;
+  let m;
+  while ((m = re.exec(sql))) {
+    if (depthAt[m.index] === 0 && !inQuoteAt[m.index]) cuts.push(m.index, re.lastIndex);
+  }
+  cuts.push(n);
+  const out = [];
+  for (let i = 0; i < cuts.length; i += 2) {
+    const part = sql.slice(cuts[i], cuts[i + 1]);
+    if (/\bfrom\b/i.test(part)) out.push(part);
+  }
+  return out.length ? out : [sql];
+}
+
+/**
+ * 判断 SQL 是否带了「时间窗」过滤（用于资源类规则：无窗 / 长窗的重聚合是内存杀手）。
+ * 2026-12-28（SQL 质量补项）：日期窗只在 WHERE 作用域内判定，SELECT/HAVING/ORDER BY/CTE 列清单
+ * 里出现的日期字面量不再被误当成时间窗过滤（此前全文正则会假造有界窗、漏报 HEAVY/MULTI_JOIN）。
+ * 顶层 UNION 各分支独立扫描；合并口径取「最危险作用域」：任一作用域无日期过滤 → 整体视为无有效上界。
+ */
+function hasDateWindow(input) {
+  const sql = stripComments(String(input ?? ""));
+  const branches = splitTopLevelUnion(sql);
+  const merge = (results) => {
+    if (!results.length || results.some((r) => !r.bounded)) return { bounded: false, days: Infinity };
+    if (results.some((r) => !Number.isFinite(r.days))) return { bounded: true, days: Infinity };
+    return { bounded: true, days: Math.max(...results.map((r) => r.days)) };
+  };
+  const branchResults = branches.map((branch) => {
+    const scopes = whereScopesOf(branch);
+    return merge(scopes.map(dateWindowInScope));
+  });
+  return merge(branchResults);
 }
 
 /** 疑似敏感列的形态（个人信息类）。只做形态匹配、不含业务语义、零业务词。
@@ -274,12 +380,12 @@ export function lintSql(input) {
         "若必须精确，先收窄时间窗（1~3 天跑通再逐段放大）或改用已聚合表/现成卡片（list_cards / get_card）。",
     });
   }
-  // 多表 JOIN 且整体无时间窗：每个 JOIN 都放大扫描，无范围过滤时整条链路全扫。
+  // 多表 JOIN 且整体无时间窗或长窗（≥14 天）：每个 JOIN 都放大扫描，范围过大时整条链路退化为全扫。
   if (!meta && joinCount >= 2 && longOrNoWindow) {
     findings.push({
       code: "MULTI_JOIN_UNBOUNDED",
       message:
-        "出现 " + joinCount + " 个 JOIN 且整条查询没有时间窗过滤：JOIN 会放大要扫描的数据量，无范围过滤时整条链路退化为全扫。" +
+        "出现 " + joinCount + " 个 JOIN 且整条查询「无时间窗」或「时间窗 ≥ " + LONG_WINDOW_DAYS + " 天」：JOIN 会放大要扫描的数据量，范围过大时整条链路退化为全扫。" +
         "建议先对每张表在子查询里各自过滤（缩时间窗/加条件）再 JOIN，并把小表放在 JOIN 右侧（哈希表更小）。",
     });
   }

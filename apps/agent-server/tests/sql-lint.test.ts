@@ -282,6 +282,24 @@ test("[O] 资源类·精确去重无窗/长窗（2026-10-16 内存爆顶事故�
   expect(codes("SELECT uniqExact(guid) FROM t WHERE d = '2026-10-15'")).not.toContain("HEAVY_EXACT_AGG_NOWINDOW"); // 单日等值：0 跨度，不误报
 });
 
+test("[O2] hasDateWindow 仅认 WHERE 作用域：SELECT/HAVING/ORDER BY 的日期字面量不伪造时间窗", () => {
+  // SELECT 列表里出现 BETWEEN 日期（如输出格式化列），WHERE 无时间窗 → 仍视为无窗并报重聚合告警
+  expect(codes("SELECT uniqExact(guid) AS devs, CASE WHEN d BETWEEN '2026-10-01' AND '2026-10-02' THEN 1 ELSE 0 END AS flag FROM t WHERE countryCode = 'BR'"))
+    .toContain("HEAVY_EXACT_AGG_NOWINDOW");
+  // HAVING 里的日期字面量不算时间窗
+  expect(codes("SELECT uniqExact(guid) FROM t WHERE flag = 1 HAVING max(d) >= '2026-10-01'"))
+    .toContain("HEAVY_EXACT_AGG_NOWINDOW");
+  // 子查询 WHERE 有短窗、外层 WHERE 也有短窗 → 作用域均短窗，不报
+  expect(codes("SELECT uniqExact(guid) FROM (SELECT guid, d FROM t WHERE d BETWEEN '2026-10-01' AND '2026-10-02') s WHERE d >= '2026-10-01' AND d < '2026-10-03'"))
+    .not.toContain("HEAVY_EXACT_AGG_NOWINDOW");
+  // 多作用域中任一无窗（如 UNION 某分支无日期过滤）→ 取最危险，报
+  expect(codes("SELECT uniqExact(guid) FROM t WHERE d BETWEEN '2026-10-01' AND '2026-10-02' UNION ALL SELECT uniqExact(guid) FROM u"))
+    .toContain("HEAVY_EXACT_AGG_NOWINDOW");
+  // 字符串字面量里含 group by / where 字样不截断作用域
+  expect(codes("SELECT uniqExact(guid) FROM t WHERE note = 'where group by' AND d >= '2026-10-10' AND d < '2026-10-17'"))
+    .not.toContain("HEAVY_EXACT_AGG_NOWINDOW");
+});
+
 test("[P] 资源类·多表 JOIN 无时间窗（放大扫描）", () => {
   // 两个 JOIN 且无任何时间窗 → 整条链路全扫
   expect(codes("SELECT a.x, b.y, c.z FROM a JOIN b ON a.id=b.id JOIN c ON b.id=c.id")).toContain("MULTI_JOIN_UNBOUNDED");
@@ -291,6 +309,13 @@ test("[P] 资源类·多表 JOIN 无时间窗（放大扫描）", () => {
   expect(codes("SELECT a.x FROM a JOIN b ON a.id=b.id JOIN c ON b.id=c.id WHERE d BETWEEN '2026-10-01' AND '2026-10-02'")).not.toContain("MULTI_JOIN_UNBOUNDED");
   // 单 JOIN 不报（规则只针对多表放大）
   expect(codes("SELECT a.x FROM a JOIN b ON a.id=b.id WHERE d >= '2026-10-09'")).not.toContain("MULTI_JOIN_UNBOUNDED");
+  // 长窗（≥14 天）+ 多 JOIN → 触发，且文案与触发条件一致（与 HEAVY 口径对齐）
+  const longWindow =
+    "SELECT a.x FROM a JOIN b ON a.id=b.id JOIN c ON b.id=c.id WHERE d BETWEEN '2026-10-01' AND '2026-10-31'";
+  expect(codes(longWindow)).toContain("MULTI_JOIN_UNBOUNDED");
+  const msg = lintSql(longWindow).find((f) => f.code === "MULTI_JOIN_UNBOUNDED")?.message ?? "";
+  expect(msg).toContain("无时间窗");
+  expect(msg).toContain("14 天");
 });
 
 test("[Q] 资源类·高维 GROUP BY 无 LIMIT", () => {

@@ -120,6 +120,56 @@ describe("verifyNumericConsistency - L2 自洽求和", () => {
   });
 });
 
+describe("verifyNumericConsistency - L3 Markdown 表格求和", () => {
+  it("表格明细求和等于合计 → 不报", () => {
+    const out = verifyNumericConsistency({
+      evidence: "",
+      answer: "| 地区 | 新增用户 |\n|---|---|\n| 华东 | 420 |\n| 华北 | 310 |\n| 华南 | 280 |\n| 合计 | 1010 |",
+    });
+    expect(out).toHaveLength(0);
+  });
+
+  it("表格明细求和不等于合计 → 报不一致（不重复计入 L2）", () => {
+    const out = verifyNumericConsistency({
+      evidence: "",
+      answer: "| 地区 | 新增用户 |\n|---|---|\n| 华东 | 420 |\n| 华北 | 310 |\n| 华南 | 280 |\n| 合计 | 800 |",
+    });
+    expect(out.filter((m) => m.includes("1010") && m.includes("800"))).toHaveLength(1);
+  });
+
+  it("含千分位逗号的金额表同样校验", () => {
+    const out = verifyNumericConsistency({
+      evidence: "",
+      answer: "| 渠道 | 金额 |\n|---|---|\n| A | 1,200 |\n| B | 300 |\n| 合计 | 1,500 |",
+    });
+    expect(out).toHaveLength(0);
+  });
+
+  it("合计行有多个整数单元格（口径歧义）→ 跳过不误判", () => {
+    const out = verifyNumericConsistency({
+      evidence: "",
+      answer: "| 地区 | 用户 | 订单 |\n|---|---|---|\n| 华东 | 420 | 10 |\n| 合计 | 800 | 10 |",
+    });
+    expect(out).toHaveLength(0);
+  });
+
+  it("年份列 / 百分比列 / 非整数明细不混进求和", () => {
+    const out = verifyNumericConsistency({
+      evidence: "",
+      answer: "| 年份 | 地区 | 占比 |\n|---|---|---|\n| 2026 | 华东 | 60% |\n| 2025 | 华北 | 40% |\n| 合计 | — | 100% |",
+    });
+    expect(out).toHaveLength(0);
+  });
+
+  it("表格与散文分项混排：各自独立校验，不跨通道重复计数", () => {
+    const out = verifyNumericConsistency({
+      evidence: "",
+      answer: "华东: 420\n华北: 310\n合计: 730\n\n| 渠道 | 金额 |\n|---|---|\n| A | 100 |\n| B | 200 |\n| 合计 | 300 |",
+    });
+    expect(out).toHaveLength(0);
+  });
+});
+
 describe("buildNumericHint", () => {
   it("包裹数据块并带首尾提示", () => {
     const hint = buildNumericHint("- 测试条目");
