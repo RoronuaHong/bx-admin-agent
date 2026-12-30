@@ -5,6 +5,7 @@ import type { ToolStep } from "../../chat-types";
 import {
   fetchChatTaskStatus,
   fetchConversation,
+  fetchConversationIfChanged,
   saveConversationMessages,
   type ChartSpec,
   type ConversationDto,
@@ -199,7 +200,7 @@ export function useChatPersistence(options: ChatPersistenceOptions) {
         await attachRunningTask(convId);
         return;
       }
-      const full = await fetchConversation(convId).catch(() => null);
+      const full = await fetchConversationIfChanged(convId).catch(() => null);
       if (full) applyServerThread(convId, full, false);
     } finally {
       conversationSyncing = false;
@@ -241,8 +242,12 @@ export function useChatPersistence(options: ChatPersistenceOptions) {
     const stored = toStored(list);
     const title = list.find((b) => b.role === "user" && b.text)?.text.slice(0, 24) || undefined;
     // 本会话首次落库该对话时，用服务端快照长度当基线（避免把整段历史重新全量上传）。
-    const serverLen = conversations.value.find((c) => c.id === convId)?.messages?.length ?? 0;
+    // 列表投影不带 messages 本体，改由 messageCount 提供同一基线。
+    const conv = conversations.value.find((c) => c.id === convId);
+    const serverLen = conv?.messageCount ?? conv?.messages?.length ?? 0;
     const prev = persistedCount.get(convId) ?? serverLen;
+    // 详情还没拉回来时绝不能拿空气泡全量覆盖服务端历史。
+    if (stored.length === 0 && prev > 0) return;
     try {
       if (forceFull) {
         // 并发多 run 抢占：增量水位假设「同一时刻只有一条 reply 在流式更新」，并发下被打破——

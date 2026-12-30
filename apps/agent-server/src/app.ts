@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { Hono, type Context } from "hono";
 import type { ApiErrorPayload, ChartSpec, LocalizedToken, TodoItem } from "@bx/shared";
 import { cors } from "hono/cors";
+import { compress } from "hono/compress";
 import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { config, listModels } from "./config.js";
@@ -40,6 +42,7 @@ import {
   createConversation,
   deleteConversation,
   getConversation,
+  getConversationMeta,
   listConversations,
   listEnabledMcpServers,
   patchConversation,
@@ -49,6 +52,7 @@ import {
   pullSkillFromAllConversations,
   duplicateConversation,
   getFullConversation,
+  loadArchivedMessages,
   renderConversationMarkdown,
   reorderConversations,
   resolveConversation,
@@ -56,6 +60,7 @@ import {
   SNAPSHOT_STEP_RESULT_CAP,
   SNAPSHOT_STEP_ARGS_CAP,
   capTail,
+  type ConversationMeta,
   type ConversationPatch,
   type PendingMessage,
   type StoredMessage,
@@ -1083,6 +1088,10 @@ export function createApp() {
     }),
   );
 
+  // JSON 响应 gzip/deflate 压缩：对话快照含大量重复文本，压缩后体积可降一个量级；
+  // 只压 application/json（SSE 的 application/x-ndjson 与流式响应不碰），并自动补 Vary: Accept-Encoding。
+  app.use("*", compress({ threshold: 1024, contentTypeFilter: /^application\/json/ }));
+
   // 请求日志：method / path / 状态码 / 耗时，便于排查与审计。
   app.use("*", async (c, next) => {
     const start = Date.now();
@@ -1107,9 +1116,10 @@ export function createApp() {
     c.header("X-Frame-Options", "DENY");
     c.header("Referrer-Policy", "no-referrer");
     c.header("X-Permitted-Cross-Domain-Policies", "none");
-    // 所有 API 响应都不进浏览器/代理缓存：聊天、配置、审计、trace 都含私有数据，
-    // no-store 杜绝「返回/前进」把上一个人的对话或令牌结果带出来（SSE 自身已设 no-cache）。
-    c.header("Cache-Control", "no-store");
+    // 所有 API 响应默认都不进浏览器/代理缓存：聊天、配置、审计、trace 都含私有数据，
+    // no-store 杜绝「返回/前进」把上一个人的对话或令牌结果带出来。
+    // 已显式声明缓存策略的路由（对话条件请求用 private, no-cache 走 ETag/304 重验）保留其指令。
+    if (!c.res.headers.has("Cache-Control")) c.header("Cache-Control", "no-store");
     // 进程级指标：HTTP 层只记「方法 + 状态码」，不含路径（路径基数无界，会撑爆指标基数）。
     try {
       incCounter("bx_agent_http_requests_total", "HTTP 请求数（按方法与状态码）", {
@@ -1201,11 +1211,45 @@ export function createApp() {
     return !(await conversationOwnedBy(id, owner));
   }
 
-  /** 读接口的守卫：本设备的对话，或定时任务的对话（IM 通知链接 `?conv=` 发在群里，群里谁点都能看）。
-   *  写接口不能用它：改名、删除、续聊仍只认主人。 */
+  /** 读接口的轻量元数据：一次 $size 投影同时完成归属判定与 ETag 指纹，不载入 messages 本体。 */
+  async function readableConversationMeta(c: Context, id: string): Promise<ConversationMeta | null> {
+    const meta = await getConversationMeta(id);
+    if (!meta) return null;
+    const owner = c.get("owner");
+    const owned = !meta.ownerKey || (Boolean(owner) && meta.ownerKey === owner);
+    // 读接口允许本设备的对话，或定时任务的对话（IM 通知链接 `?conv=` 发在群里，群里谁点都能看）。
+    // 写接口不能用它：改名、删除、续聊仍只认主人。
+    return owned || Boolean(meta.scheduleId) ? meta : null;
+  }
+
   async function conversationUnreadableFor(c: Context, id: string): Promise<boolean> {
-    if (!(await conversationNotFoundFor(c, id))) return false;
-    return !(await getConversation(id))?.scheduleId;
+    return !(await readableConversationMeta(c, id));
+  }
+
+  /** 导出完整历史：主文档尾部快照 + 归档集合里的旧气泡（按时间顺序拼回）。 */
+  async function fullConversationForExport(id: string) {
+    const doc = await getFullConversation(id);
+    if (!doc) return null;
+    const archived = await loadArchivedMessages(id);
+    return archived.length ? { ...doc, messages: [...archived, ...doc.messages] } : doc;
+  }
+
+  /** 条件请求指纹（GitHub REST 最佳实践：轮询加 ETag/If-None-Match，未变更回 304 省序列化与带宽）。 */
+  function etagOf(raw: string): string {
+    return `"${createHash("sha256").update(raw).digest("hex").slice(0, 24)}"`;
+  }
+  /** RFC 9110：If-None-Match 用弱比较；压缩中间件会把强 ETag 降级为 W/"，必须忽略 W/ 前缀。 */
+  function etagMatches(header: string | undefined, etag: string): boolean {
+    if (!header) return false;
+    if (header.trim() === "*") return true;
+    const bare = etag.replace(/^W\//, "");
+    return header.split(",").some((part) => part.trim().replace(/^W\//, "") === bare);
+  }
+  function notModified(c: Context, etag: string) {
+    c.header("ETag", etag);
+    // 对话按 cookie 归属隔离：private 禁止共享缓存留存，no-cache 强制带 If-None-Match 重验（MDN）。
+    c.header("Cache-Control", "private, no-cache");
+    return c.body(null, 304);
   }
 
   app.get("/health", (c) => c.json({ ok: true, release: getRelease() }));
@@ -2161,9 +2205,28 @@ export function createApp() {
     const agentId = c.req.query("agentId") || undefined;
     const list = await listConversations(c.get("owner"), includeArchived, agentId);
     // running：该对话是否有正在进行的流（进程内存态，不持久化），供侧栏标记"生成中"。
-    return c.json({
-      conversations: list.map((doc) => ({ ...doc, running: isTaskRunning(doc.id) })),
-    });
+    const conversations = list.map((doc) => ({ ...doc, running: isTaskRunning(doc.id) }));
+    const etag = etagOf(
+      JSON.stringify([
+        c.get("owner") || "",
+        includeArchived ? 1 : 0,
+        agentId || "",
+        conversations.map((d) => [
+          d.id,
+          d.updatedAt,
+          d.messageCount ?? 0,
+          d.running ? 1 : 0,
+          d.title,
+          d.archived ? 1 : 0,
+          d.pinnedAt ?? 0,
+          d.sortOrder ?? 0,
+        ]),
+      ]),
+    );
+    if (etagMatches(c.req.header("If-None-Match"), etag)) return notModified(c, etag);
+    c.header("ETag", etag);
+    c.header("Cache-Control", "private, no-cache");
+    return c.json({ conversations });
   });
 
   app.post("/chat/conversations", async (c) => {
@@ -2248,14 +2311,24 @@ export function createApp() {
   });
 
   // ---- 对话级设置与上下文（thread）----
-  // 列表接口不带 context（体积大），切对话时用它单独取全量。
+  // 列表接口不带 messages / context（体积大），切对话时用它单独取尾部快照。
   app.get("/chat/conversations/:id", async (c) => {
     const id = c.req.param("id");
-    if (await conversationUnreadableFor(c, id)) return errorJson(c, 404, "CHAT_CONVERSATION_NOT_FOUND", "对话不存在");
-    const doc = await getConversation(id);
-    if (!doc) return errorJson(c, 404, "CHAT_CONVERSATION_NOT_FOUND", "对话不存在");
+    const meta = await readableConversationMeta(c, id);
+    if (!meta) return errorJson(c, 404, "CHAT_CONVERSATION_NOT_FOUND", "对话不存在");
     // 返回时带 running：支持"刷新后仍能看到该对话在生成中"（例如另一标签页在跑）。
-    return c.json({ conversation: { ...doc, running: isTaskRunning(doc.id) } });
+    const running = isTaskRunning(id);
+    const etag = etagOf(
+      `${c.get("owner") || ""}|${id}|${meta.updatedAt}|${meta.messageCount}|${meta.contextSeq ?? 0}|${running ? 1 : 0}`,
+    );
+    // 5s 轮询绝大多数轮次没有新消息：304 无正文，省掉整段对话的 Mongo 读取与 JSON 序列化。
+    if (etagMatches(c.req.header("If-None-Match"), etag)) return notModified(c, etag);
+    // 详情只给 UI 快照：不传 context / summary，前端契约不含这些字段。
+    const doc = await getConversation(id, { includeContext: false });
+    if (!doc) return errorJson(c, 404, "CHAT_CONVERSATION_NOT_FOUND", "对话不存在");
+    c.header("ETag", etag);
+    c.header("Cache-Control", "private, no-cache");
+    return c.json({ conversation: { ...doc, running } });
   });
 
   // 待发队列上限：PATCH 与原子入队共用同一口径。
@@ -2359,7 +2432,7 @@ export function createApp() {
   app.get("/chat/conversations/:id/export.json", async (c) => {
     const id = c.req.param("id");
     if (await conversationUnreadableFor(c, id)) return errorJson(c, 404, "CHAT_CONVERSATION_NOT_FOUND", "对话不存在");
-    const doc = await getFullConversation(id);
+    const doc = await fullConversationForExport(id);
     if (!doc) return errorJson(c, 404, "CHAT_CONVERSATION_NOT_FOUND", "对话不存在");
     const payload = JSON.stringify(doc, null, 2);
     c.header("Content-Type", "application/json; charset=utf-8");
@@ -2371,7 +2444,7 @@ export function createApp() {
   app.get("/chat/conversations/:id/export.md", async (c) => {
     const id = c.req.param("id");
     if (await conversationUnreadableFor(c, id)) return errorJson(c, 404, "CHAT_CONVERSATION_NOT_FOUND", "对话不存在");
-    const doc = await getFullConversation(id);
+    const doc = await fullConversationForExport(id);
     if (!doc) return errorJson(c, 404, "CHAT_CONVERSATION_NOT_FOUND", "对话不存在");
     const payload = renderConversationMarkdown(doc);
     c.header("Content-Type", "text/markdown; charset=utf-8");

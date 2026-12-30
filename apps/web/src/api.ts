@@ -60,6 +60,25 @@ async function jsonFetch(path: string, options?: RequestInit) {
   return parseJson(res);
 }
 
+/** 条件 GET 的 ETag 缓存：轮询接口未变更时 304 无正文，省掉重复解析 MB 级快照。 */
+const etagCache = new Map<string, string>();
+
+async function conditionalJsonFetch(path: string): Promise<unknown | null> {
+  const prev = etagCache.get(path);
+  const res = await fetch(path, {
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      ...(prev ? { "If-None-Match": prev } : {}),
+    },
+  });
+  if (res.status === 304) return null;
+  const etag = res.headers.get("ETag");
+  if (etag) etagCache.set(path, etag);
+  else etagCache.delete(path);
+  return parseJson(res);
+}
+
 export interface ModelInfo {
   id: string;
   label: string;
@@ -252,6 +271,8 @@ export interface ConversationDto {
   id: string;
   title: string;
   messages: StoredMessage[];
+  /** 列表投影只带条数、不带 messages 本体；增量落库拿它当基线。 */
+  messageCount?: number;
   createdAt: number;
   updatedAt: number;
   /** 服务端是否正在为该对话生成（进程内存态）→ 侧栏状态点。 */
@@ -280,13 +301,28 @@ export interface ConversationDto {
   agentId?: string;
 }
 
-export async function fetchConversations(includeArchived = false, agentId?: string): Promise<ConversationDto[]> {
+function conversationListPath(includeArchived = false, agentId?: string): string {
   const params = new URLSearchParams();
   if (includeArchived) params.set("includeArchived", "1");
   if (agentId) params.set("agentId", agentId);
   const qs = params.toString() ? `?${params.toString()}` : "";
-  const data = (await jsonFetch(`/agent/chat/conversations${qs}`)) as { conversations: ConversationDto[] };
+  return `/agent/chat/conversations${qs}`;
+}
+
+export async function fetchConversations(includeArchived = false, agentId?: string): Promise<ConversationDto[]> {
+  const data = (await jsonFetch(conversationListPath(includeArchived, agentId))) as { conversations: ConversationDto[] };
   return data.conversations || [];
+}
+
+/** 侧栏 5s 轮询专用：服务端元数据未变时返回 null（304），不刷新本地列表。 */
+export async function fetchConversationsIfChanged(
+  includeArchived = false,
+  agentId?: string,
+): Promise<ConversationDto[] | null> {
+  const data = (await conditionalJsonFetch(conversationListPath(includeArchived, agentId))) as {
+    conversations: ConversationDto[];
+  } | null;
+  return data ? data.conversations || [] : null;
 }
 
 export async function createConversation(payload: { id?: string; title?: string; agentId?: string }) {
@@ -336,6 +372,14 @@ export async function cancelSubagent(conversationId: string, subagentId: string)
 export async function fetchConversation(id: string): Promise<ConversationDto> {
   const data = (await jsonFetch(`/agent/chat/conversations/${encodeURIComponent(id)}`)) as { conversation: ConversationDto };
   return data.conversation;
+}
+
+/** 当前对话 5s 同步专用：ETag 未变返回 null（304），不下载也不重建气泡。 */
+export async function fetchConversationIfChanged(id: string): Promise<ConversationDto | null> {
+  const data = (await conditionalJsonFetch(`/agent/chat/conversations/${encodeURIComponent(id)}`)) as {
+    conversation: ConversationDto;
+  } | null;
+  return data ? data.conversation : null;
 }
 
 export async function deleteConversation(id: string) {

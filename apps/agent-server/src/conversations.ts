@@ -20,6 +20,27 @@ export const SNAPSHOT_DETAIL_TAIL = 40;
 export const SNAPSHOT_THINKING_CAP = 8_000;
 export const SNAPSHOT_STEP_RESULT_CAP = 4_000;
 export const SNAPSHOT_STEP_ARGS_CAP = 400;
+/**
+ * 单对话 UI 快照保留的最大气泡数（默认 400 ≈ 200 轮，CHAT_MESSAGE_CAP 可调）。
+ * MongoDB 官方「避免无界数组」：messages 无限增长会顶到 16MB BSON 上限并拖垮工作集，
+ * 定时预警跑几个月就能堆出上万条（实测 22386 条 / 7.3MB → 22MB JSON 轮询）。
+ * 超出的旧气泡按子集/引用模式归档到 chat_message_archive，主文档只留最近一段。
+ */
+export const CHAT_MESSAGE_CAP = Math.max(20, Number(process.env.CHAT_MESSAGE_CAP) || 400);
+const ARCHIVE_COLL = "chat_message_archive";
+const ARCHIVE_CHUNK = 500;
+/**
+ * MongoDB 计算模式（Computed Pattern）：优先读落库的 messageCount，
+ * 老文档/缺失该字段才退回 $size(messages)。$cond 只求值命中分支，
+ * 新文档无需把 messages 数组读进聚合即可得到条数。
+ */
+const MESSAGE_COUNT_EXPR = {
+  $cond: [
+    { $eq: [{ $type: "$messageCount" }, "number"] },
+    "$messageCount",
+    { $size: { $ifNull: ["$messages", []] } },
+  ],
+};
 
 type SnapshotStep = {
   name: string;
@@ -126,6 +147,8 @@ interface ConversationDoc {
   title: string;
   /** UI 展示快照（含工具步骤摘要、图片）；与模型上下文 `context` 互不自动同步。 */
   messages: StoredMessage[];
+  /** 列表投影用：服务端 $size 算出的气泡条数（列表不带 messages 本体，供增量落库基线使用）。 */
+  messageCount?: number;
   createdAt: number;
   updatedAt: number;
 
@@ -265,6 +288,83 @@ function dedupeDocs(list: ConversationDoc[]): ConversationDoc[] {
   return [...byId.values()].sort(conversationRank);
 }
 
+/** 把超长 messages 切成「留在主文档的尾部」和「归档到独立集合的头部」。 */
+export function capStoredMessages(messages: StoredMessage[]): { kept: StoredMessage[]; archived: StoredMessage[] } {
+  if (messages.length <= CHAT_MESSAGE_CAP) return { kept: messages, archived: [] };
+  const cut = messages.length - CHAT_MESSAGE_CAP;
+  return { kept: messages.slice(cut), archived: messages.slice(0, cut) };
+}
+
+/** 旧气泡分批归档；归档失败只告警，不阻塞当前回答（主文档已成功收紧）。 */
+async function archiveTrimmedMessages(id: string, dropped: StoredMessage[]): Promise<void> {
+  if (!dropped.length) return;
+  try {
+    const coll = await getColl();
+    const archive = coll?.db.collection(ARCHIVE_COLL);
+    if (!archive) return;
+    const at = Date.now();
+    const docs: Array<{ conversationId: string; at: number; chunk: number; messages: StoredMessage[] }> = [];
+    for (let i = 0, chunk = 0; i < dropped.length; i += ARCHIVE_CHUNK, chunk += 1) {
+      docs.push({ conversationId: id, at, chunk, messages: dropped.slice(i, i + ARCHIVE_CHUNK) });
+    }
+    await archive.insertMany(docs, { ordered: false });
+  } catch (err) {
+    console.warn(`[conversations] ${id} 归档 ${dropped.length} 条旧气泡失败：${String((err as Error)?.message || err)}`);
+  }
+}
+
+export interface ConversationMeta {
+  id: string;
+  ownerKey?: string;
+  scheduleId?: string;
+  updatedAt: number;
+  messageCount: number;
+  contextSeq?: number;
+  summaryCovered?: number;
+}
+
+/**
+ * 轻量元数据读取：优先用落库的 messageCount，老文档才在 Mongo 侧 $size 兜底，
+ * 不把 messages / context 传输到 Node。归属判定、ETag 指纹、存在性检查都走它。
+ */
+export async function getConversationMeta(id: string): Promise<ConversationMeta | null> {
+  if (!id) return null;
+  const coll = await getColl();
+  if (!coll) {
+    const doc = memory.get(id);
+    if (!doc) return null;
+    return {
+      id: doc.id,
+      ownerKey: doc.ownerKey,
+      scheduleId: doc.scheduleId,
+      updatedAt: doc.updatedAt,
+      messageCount: (doc.messages || []).length,
+      contextSeq: doc.contextSeq,
+      summaryCovered: doc.summaryCovered,
+    };
+  }
+  const docs = await coll
+    .aggregate([
+      { $match: { id } },
+      { $sort: { updatedAt: -1 } },
+      { $limit: 1 },
+      {
+        $project: {
+          _id: 0,
+          id: 1,
+          ownerKey: 1,
+          scheduleId: 1,
+          updatedAt: 1,
+          contextSeq: 1,
+          summaryCovered: 1,
+          messageCount: MESSAGE_COUNT_EXPR,
+        },
+      },
+    ])
+    .toArray();
+  return (docs[0] as ConversationMeta | undefined) || null;
+}
+
 // ---- CRUD ----
 /**
  * 归属过滤（轻量 owner 标注）：只看「自己创建的 + 无主遗留」。
@@ -282,15 +382,26 @@ export async function listConversations(
   agentId?: string,
 ): Promise<ConversationDoc[]> {
   const coll = await getColl();
-  const stripContext = (doc: ConversationDoc): ConversationDoc => {
-    const { context, ...rest } = doc;
-    return { ...rest, messages: listSnapshot(rest.messages || []) } as ConversationDoc;
-  };
-  // 列表不返回 context（体积大）：切对话时用 GET /chat/conversations/:id 单独取。
+  // 侧栏只需要元信息：messages / context / todos 一律不读不传（MongoDB 投影最佳实践），
+  // 打开对话时再由 GET /chat/conversations/:id 单独取尾部快照；messageCount 供增量落库基线。
   const all = visibleTo(
     !coll
-      ? dedupeDocs([...memory.values()].map(stripContext))
-      : dedupeDocs((await coll.find({}, { projection: { context: 0 } }).sort({ updatedAt: -1 }).toArray()).map(({ _id, ...rest }) => rest as ConversationDoc)),
+      ? dedupeDocs(
+          [...memory.values()].map((doc) => ({
+            ...doc,
+            messages: [],
+            messageCount: (doc.messages || []).length,
+          }) as ConversationDoc),
+        )
+      : dedupeDocs(
+          (await coll
+            .aggregate([
+              { $addFields: { messageCount: MESSAGE_COUNT_EXPR } },
+              { $project: { _id: 0, messages: 0, context: 0, todos: 0 } },
+              { $sort: { updatedAt: -1 } },
+            ])
+            .toArray()).map((doc) => ({ ...doc, messages: [] }) as unknown as ConversationDoc),
+        ),
     ownerKey,
   );
   const byArchive = includeArchived ? all : all.filter((doc) => !doc.archived);
@@ -300,15 +411,37 @@ export async function listConversations(
   return byArchive.filter((doc) => (doc.agentId || "generic") === wanted);
 }
 
-export async function getConversation(id: string): Promise<ConversationDoc | null> {
+/**
+ * UI 快照专用投影：模型上下文/摘要只在服务端推理时用，前端契约（ConversationDto）完全不读，
+ * 走 HTTP 详情轮询时投影掉，既省 Mongo 读取也省 JSON 传输（实测该字段占详情响应 ~29%）。
+ */
+const UI_SNAPSHOT_PROJECTION = {
+  context: 0,
+  contextSeq: 0,
+  summary: 0,
+  summaryAt: 0,
+  summaryCovered: 0,
+};
+
+export async function getConversation(
+  id: string,
+  opts?: { includeContext?: boolean },
+): Promise<ConversationDoc | null> {
+  const includeContext = opts?.includeContext !== false;
   const coll = await getColl();
   if (!coll) {
     const cached = memory.get(id);
     if (!cached) return null;
     cached.messages = compactSnapshot(cached.messages || []);
-    return cached;
+    if (includeContext) return cached;
+    const { context: _c, contextSeq: _cs, summary: _s, summaryAt: _sa, summaryCovered: _sc, ...rest } = cached;
+    return rest;
   }
-  const doc = await coll.find({ id }).sort({ updatedAt: -1 }).limit(1).next();
+  const doc = await coll
+    .find({ id }, includeContext ? undefined : { projection: UI_SNAPSHOT_PROJECTION })
+    .sort({ updatedAt: -1 })
+    .limit(1)
+    .next();
   if (!doc) return null;
   const { _id, updatedAt: readVersion, ...rest } = doc;
   const raw = (rest.messages ?? []) as StoredMessage[];
@@ -316,14 +449,15 @@ export async function getConversation(id: string): Promise<ConversationDoc | nul
   if (messages.some((message, index) => message !== raw[index])) {
     // 乐观并发守卫：仅当自读取以来文档未被改写（并发的回投写会改 updatedAt）才回写。
     // 否则跳过——读取到的旧快照若整体覆盖，会把并发刚落库的助手气泡抹掉（lost update）。
+    // 只收紧快照表示、不改 updatedAt：读路径的逻辑压缩不应让列表排序与 ETag 指纹抖动。
     await coll
-      .updateOne({ _id, updatedAt: readVersion }, { $set: { messages, updatedAt: Date.now() } })
+      .updateOne({ _id, updatedAt: readVersion }, { $set: { messages, messageCount: messages.length } })
       .catch((err) => {
         console.warn(`[conversations] 收紧历史快照失败：${String((err as Error)?.message || err)}`);
       });
   }
   // 老数据或 upsert 漏字段时可能没有 messages；兜底成空数组，保证返回形状始终符合契约。
-  return { ...rest, updatedAt: readVersion, messages } as ConversationDoc;
+  return { ...rest, updatedAt: readVersion, messageCount: messages.length, messages } as ConversationDoc;
 }
 
 export async function createConversation(input: {
@@ -359,6 +493,7 @@ export async function createConversation(input: {
     id: input.id,
     title: input.title || "新对话",
     messages: [],
+    messageCount: 0,
     mcpServers: mcp,
     createdAt: now,
     updatedAt: now,
@@ -390,6 +525,7 @@ export async function createConversation(input: {
         // 新建会话必须落一个空消息数组：只在插入时生效；
         // id 已存在时（幂等 create，如定时任务/ensure 复用 id）不覆盖，保留既有历史。
         messages: doc.messages,
+        messageCount: 0,
         createdAt: now,
         mcpServers: doc.mcpServers,
         fullAccess,
@@ -504,15 +640,40 @@ function applyDeltaMessages(arr: StoredMessage[], tail: StoredMessage[], base: n
  */
 export async function appendUserTurnIfMissing(id: string, text: string, at = Date.now()): Promise<void> {
   if (!id || !text.trim()) return;
-  const doc = await getConversation(id);
-  if (!doc) return;
-  const existing = doc.messages || [];
-  const last = existing[existing.length - 1];
+  const coll = await getColl();
+  let count: number;
+  let last: StoredMessage | undefined;
+  if (!coll) {
+    const doc = memory.get(id);
+    if (!doc) return;
+    const existing = doc.messages || [];
+    count = existing.length;
+    last = existing[existing.length - 1];
+  } else {
+    const rows = await coll
+      .aggregate([
+        { $match: { id } },
+        { $sort: { updatedAt: -1 } },
+        { $limit: 1 },
+        {
+          $project: {
+            _id: 0,
+            messageCount: MESSAGE_COUNT_EXPR,
+            lastMessage: { $slice: ["$messages", -1] },
+          },
+        },
+      ])
+      .toArray();
+    const row = rows[0] as { messageCount: number; lastMessage?: StoredMessage[] } | undefined;
+    if (!row) return;
+    count = row.messageCount;
+    last = row.lastMessage?.[0];
+  }
   if (last?.role === "user" && (last.text || "") === text) return;
   await upsertMessages({
     id,
     messages: [{ role: "user", text, at }],
-    base: existing.length,
+    base: count,
   });
 }
 
@@ -541,29 +702,34 @@ export async function upsertMessages(input: {
         id,
         title: title || "新对话",
         messages: [],
+        messageCount: 0,
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
       memory.set(id, doc);
     }
     if (!isDelta) {
-      doc.messages = compactSnapshot(messages);
+      doc.messages = capStoredMessages(compactSnapshot(messages)).kept;
     } else {
       const fresh = withoutFreshAssistantDupes(doc.messages, messages, Date.now() - 120_000);
       if (fresh.length) applyDeltaMessages(doc.messages, fresh, base);
-      doc.messages = compactSnapshot(doc.messages);
+      doc.messages = capStoredMessages(compactSnapshot(doc.messages)).kept;
     }
+    doc.messageCount = doc.messages.length;
     doc.updatedAt = Date.now();
     if (title) doc.title = title;
     return;
   }
 
   if (!isDelta) {
+    const capped = capStoredMessages(compactSnapshot(messages));
+    await archiveTrimmedMessages(id, capped.archived);
     await coll.updateMany(
       { id },
       {
         $set: {
-          messages: compactSnapshot(messages),
+          messages: capped.kept,
+          messageCount: capped.kept.length,
           updatedAt: Date.now(),
           ...(title ? { title } : {}),
         },
@@ -585,11 +751,42 @@ export async function upsertMessages(input: {
   const titleSet = title ? { title } : {};
   const merged = existing.slice();
   applyDeltaMessages(merged, fresh, base);
+  const capped = capStoredMessages(compactSnapshot(merged));
+  await archiveTrimmedMessages(id, capped.archived);
   await coll.updateMany(
     { id },
-    { $set: { messages: compactSnapshot(merged), updatedAt: Date.now(), ...titleSet } },
+    { $set: { messages: capped.kept, messageCount: capped.kept.length, updatedAt: Date.now(), ...titleSet } },
     { upsert: true },
   );
+}
+
+/**
+ * 启动自愈：收紧历史上已经堆成无界数组的对话，把旧气泡归档。
+ * 只扫超上限的文档（$expr + $size），正常对话零开销。
+ */
+export async function pruneOversizedConversations(): Promise<number> {
+  const coll = await getColl();
+  if (!coll) return 0;
+  const oversized = await coll
+    .find({ $expr: { $gt: [{ $size: { $ifNull: ["$messages", []] } }, CHAT_MESSAGE_CAP] } })
+    .project({ id: 1, messages: 1 })
+    .toArray();
+  let pruned = 0;
+  for (const doc of oversized) {
+    const all = (doc.messages || []) as StoredMessage[];
+    const capped = capStoredMessages(compactSnapshot(all));
+    await archiveTrimmedMessages(String(doc.id), capped.archived);
+    await coll.updateOne(
+      { _id: doc._id },
+      { $set: { messages: capped.kept, messageCount: capped.kept.length, updatedAt: Date.now() } },
+    );
+    pruned += 1;
+    console.log(`[conversations] 收紧历史超长对话 ${doc.id}：${all.length} → ${capped.kept.length} 条（归档 ${capped.archived.length} 条）`);
+  }
+  if (oversized.length) {
+    console.log(`[conversations] 启动收紧完成：共处理 ${pruned} 个超长对话（上限 ${CHAT_MESSAGE_CAP} 条）`);
+  }
+  return pruned;
 }
 
 /** 写入/更新会话摘要与水位线（上下文压缩产物跨轮复用，水位线单调前移）。 */
@@ -630,6 +827,8 @@ export async function deleteConversation(id: string): Promise<void> {
     return;
   }
   await coll.deleteMany({ id });
+  // 归档块随对话一并清理，避免删除会话后 chat_message_archive 里留下永久孤儿数据。
+  await coll.db.collection(ARCHIVE_COLL).deleteMany({ conversationId: id }).catch(() => undefined);
 }
 
 export async function clearConversation(id: string): Promise<void> {
@@ -638,11 +837,12 @@ export async function clearConversation(id: string): Promise<void> {
     const doc = memory.get(id);
     if (doc) {
       doc.messages = [];
+      doc.messageCount = 0;
       doc.updatedAt = Date.now();
     }
     return;
   }
-  await coll.updateMany({ id }, { $set: { messages: [], updatedAt: Date.now() } });
+  await coll.updateMany({ id }, { $set: { messages: [], messageCount: 0, updatedAt: Date.now() } });
 }
 
 // ---- 对话级设置 ----
@@ -937,7 +1137,7 @@ export async function appendContext(id: string, turns: ChatTurn[]): Promise<void
   if (!coll) {
     let doc = memory.get(id);
     if (!doc) {
-      doc = { id, title: "新对话", messages: [], createdAt: now, updatedAt: now };
+      doc = { id, title: "新对话", messages: [], messageCount: 0, createdAt: now, updatedAt: now };
       memory.set(id, doc);
     }
     const existing = doc.context || [];
@@ -966,7 +1166,7 @@ export async function appendContext(id: string, turns: ChatTurn[]): Promise<void
           updatedAt: now,
         },
         $inc: { contextSeq: safe.length },
-        $setOnInsert: { title: "新对话", messages: [], createdAt: now },
+        $setOnInsert: { title: "新对话", messages: [], messageCount: 0, createdAt: now },
       },
       { upsert: true },
     );
@@ -990,7 +1190,7 @@ export async function appendContext(id: string, turns: ChatTurn[]): Promise<void
  */
 export async function conversationOwnedBy(id: string, ownerKey?: string): Promise<boolean> {
   if (!id) return false;
-  const doc = await getConversation(id);
+  const doc = await getConversationMeta(id);
   if (!doc) return false;
   return !doc.ownerKey || (Boolean(ownerKey) && doc.ownerKey === ownerKey);
 }
@@ -1030,14 +1230,14 @@ export async function resolveConversation(
   agentId?: string,
 ): Promise<string> {
   if (conversationId) {
-    if (!(await getConversation(conversationId))) {
+    if (!(await getConversationMeta(conversationId))) {
       await createConversation({ id: conversationId, title: "新对话", ...(agentId ? { agentId } : {}), ...(ownerKey ? { ownerKey } : {}) });
     }
     return conversationId;
   }
   // 按角色取活跃对话：generic 走旧字段（向后兼容），其余角色走分槽映射。
   const activeForAgent = agentId && agentId !== "generic" ? session.activeByAgent?.[agentId] : session.activeConversationId;
-  if (activeForAgent && (await getConversation(activeForAgent))) {
+  if (activeForAgent && (await getConversationMeta(activeForAgent))) {
     return activeForAgent;
   }
   const legacyTurns = (session.messages || []).filter((m) => m.text);
@@ -1086,6 +1286,33 @@ export async function getFullConversation(id: string): Promise<ConversationDoc |
   const { _id, ...rest } = doc;
   // 与 getConversation 同一契约：老数据缺 messages 时兜底成空数组（导出路径同样不能拿到 undefined）。
   return { ...rest, messages: rest.messages ?? [] } as ConversationDoc;
+}
+
+let archiveIndexEnsured = false;
+async function ensureArchiveIndex(archive: Collection): Promise<void> {
+  if (archiveIndexEnsured) return;
+  archiveIndexEnsured = true;
+  try {
+    await archive.createIndex({ conversationId: 1, _id: 1 });
+  } catch (err) {
+    console.warn(`[conversations] 归档索引未创建：${String((err as Error)?.message || err)}`);
+  }
+}
+
+/**
+ * 导出时拼回被收紧到归档集合的旧气泡：按 _id（插入序）排列即时间顺序，
+ * 避免主文档截断后导出只拿到最近 400 条、静默丢掉几千条历史。
+ */
+export async function loadArchivedMessages(id: string): Promise<StoredMessage[]> {
+  const coll = await getColl();
+  if (!coll) return [];
+  const archive = coll.db.collection(ARCHIVE_COLL);
+  await ensureArchiveIndex(archive);
+  const chunks = await archive
+    .find({ conversationId: id }, { projection: { _id: 0, messages: 1 } })
+    .sort({ _id: 1 })
+    .toArray();
+  return chunks.flatMap((chunk) => (Array.isArray(chunk.messages) ? (chunk.messages as StoredMessage[]) : []));
 }
 
 /**

@@ -3,7 +3,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { assertBuiltinRiskCoverage } from "./builtins.js";
 import { config, defaultModel, listModels } from "./config.js";
-import { listEnabledMcpServers, pruneUnknownMcpServers } from "./conversations.js";
+import { listEnabledMcpServers, pruneOversizedConversations, pruneUnknownMcpServers } from "./conversations.js";
 import { loadServers } from "./mcp/config.js";
 import { connect, disconnectAll, startIdleSweeper } from "./mcp/hub.js";
 import {
@@ -83,6 +83,11 @@ serve({ fetch: app.fetch, port: config.port, hostname: config.host }, () => {
   // 连不上 / 开关关闭时静默跳过，行为回到「进程内 Map、重启即清」的现状。
   void initModelCooldown().then(async (ok) => {
     if (ok) await restoreModelCooldowns();
+  });
+  // 启动自愈：历史上无界增长的对话（实测 22386 条 / 7.3MB）收紧到上限并归档旧气泡，
+  // 避免内存工作集与 5s 轮询被单个超大文档拖垮。
+  void pruneOversizedConversations().catch((err) => {
+    console.warn(`[conversations] 启动收紧超长对话失败：${String((err as Error)?.message || err)}`);
   });
   // 客服分类器 Jev 的超时推导依据（第 7 批）：与看门狗阈值同一思路——「为什么这次等了 N 秒」必须可解释。
   // 未配置 JEV_API_KEY 时只说明推导口径，不表示它会被调用。

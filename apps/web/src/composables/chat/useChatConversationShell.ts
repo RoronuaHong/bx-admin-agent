@@ -3,6 +3,7 @@ import {
   createConversation,
   deleteConversation as apiDeleteConversation,
   fetchConversations,
+  fetchConversationsIfChanged,
   getApiErrorToken,
   patchConversation,
   reorderConversations,
@@ -142,8 +143,18 @@ export function useChatConversationShell(options: ChatConversationShellOptions) 
   }
 
   /** 不改归档开关、不打断当前对话的侧栏刷新（只同步 running / 标题等）。 */
+  let quietRefreshing = false;
   async function refreshConversationsQuiet() {
-    const list = await fetchConversations(showArchived.value, agentId).catch(() => null);
+    // 轮询间隔固定 5s：上一次没回来前不叠加新请求，避免慢网络下请求堆积。
+    if (quietRefreshing) return;
+    quietRefreshing = true;
+    let list;
+    try {
+      // 304 = 侧栏元数据未变，跳过整段列表重算与响应式重排。
+      list = await fetchConversationsIfChanged(showArchived.value, agentId).catch(() => null);
+    } finally {
+      quietRefreshing = false;
+    }
     if (!list) return;
     const pendingDeleted = undoDelete.value?.conv.id;
     const next = pendingDeleted ? list.filter((c) => c.id !== pendingDeleted) : list;
