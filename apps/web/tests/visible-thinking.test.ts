@@ -33,4 +33,20 @@ describe("visibleThinking 当前行为固化", () => {
   ])("%s", (_label, locale, input, expected) => {
     expect(visibleThinking(input, locale)).toBe(expected);
   });
+
+  it("复述内部纠正提示（中英混杂）一律收起，含英文界面", () => {
+    const echo =
+      "本条回复已作废：本轮没有任何工具返回的数据。\n" +
+      "- Is this request \"not needing external data\"? Let's craft a compliant answer.\n" +
+      "直接给出改好的回答正文：不要复述本条提示、不要说明你选了哪条路径。";
+    expect(visibleThinking(echo, "zh")).toBe("");
+    expect(visibleThinking(echo, "en")).toBe("");
+    expect(visibleThinking(echo, "hi")).toBe("");
+    expect(visibleThinking(echo, "pt-BR")).toBe("");
+  });
+
+  it("只命中单条特征句不误伤正常思考", () => {
+    const normal = "用户提到了本条回复已作废，我需要解释一下上一轮为什么没有取到数据。";
+    expect(visibleThinking(normal, "zh")).toBe(normal);
+  });
 });

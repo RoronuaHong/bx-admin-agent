@@ -90,13 +90,38 @@ export function showToolServer(name: string, server: string | undefined): boolea
 }
 
 /**
+ * 接地/核验护栏回灌给模型的内部纠正提示特征句（对应 agent-server/src/grounding.ts）。
+ * 弱模型会在 thinking 通道把这条提示逐字复述出来，并继续写「选路径 1 还是路径 2 / 怎么措辞」，
+ * 中英混杂时语言比例过滤拦不住，直接铺给用户既泄露内部机制也极具干扰性。
+ * 命中 ≥2 条才收起，避免误伤正常讨论（例如用户自己引用一句）。
+ */
+const INTERNAL_HINT_ANCHORS = [
+  "本条回复已作废",
+  "请重新作答，二选一",
+  "直接给出改好的回答正文",
+  "正文直接给改好的回答",
+  "不要复述本条提示",
+  "不要说明你选了哪条路径",
+  "不要解释你的纠正过程",
+];
+
+function echoesInternalHint(body: string): boolean {
+  let hits = 0;
+  for (const anchor of INTERNAL_HINT_ANCHORS) {
+    if (body.includes(anchor) && ++hits >= 2) return true;
+  }
+  return false;
+}
+
+/**
  * 思考通道经常是模型的英文草稿纸，提示词压不住。
- * ChatGPT 的做法是不把这段原文铺给用户；这里只在「界面语言对不上、而且已经是一整段英文」时收起。
- * 短句和界面语言里的思考照常显示。
+ * ChatGPT 的做法是不把这段原文铺给用户；这里在「界面语言对不上、而且已经是一整段英文」
+ * 或「复述了内部纠正提示」时收起。短句和界面语言里的思考照常显示。
  */
 export function visibleThinking(text: string, locale: UiLocale): string {
   const body = text.trim();
-  if (!body || locale === "en") return body;
+  if (!body || echoesInternalHint(body)) return "";
+  if (locale === "en") return body;
   const han = (body.match(/\p{Script=Han}/gu) || []).length;
   const dev = (body.match(/\p{Script=Devanagari}/gu) || []).length;
   const lat = (body.match(/\p{Script=Latin}/gu) || []).length;

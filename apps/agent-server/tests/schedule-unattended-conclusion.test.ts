@@ -32,6 +32,14 @@ function textChunk(text: string): string {
   return `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}`;
 }
 
+/** 弱模型把接地护栏的纠正提示逐字复述进 thinking 通道（实测故障形态）。 */
+const GUIDE_ECHO_THINKING =
+  "本条回复已作废：本轮没有任何工具返回的数据。请重新作答，二选一。" +
+  "直接给出改好的回答正文：不要复述本条提示、不要说明你选了哪条路径。";
+function reasoningChunk(text: string): string {
+  return `data: ${JSON.stringify({ choices: [{ delta: { reasoning: text } }] })}`;
+}
+
 function sse(lines: string[]): string {
   return lines.concat("data: [DONE]").join("\n\n") + "\n\n";
 }
@@ -54,8 +62,9 @@ const server = http.createServer(async (req, res) => {
       res.end(sse([textChunk(HONEST_TEXT)]));
       return;
     }
-    // 主循环：只输出正文、不调任何工具 —— 零证据收束，触发接地护栏。
-    res.end(sse([textChunk(echoMode ? ECHO_GUIDE_TEXT : "本轮没有取到可核对的数据。")]));
+    // 主循环：只输出正文、不调任何工具 —— 零证据收束，触发接地护栏；
+    // 同时在 reasoning 通道复述内部纠正提示，覆盖思考流外泄回归。
+    res.end(sse([reasoningChunk(GUIDE_ECHO_THINKING), textChunk(echoMode ? ECHO_GUIDE_TEXT : "本轮没有取到可核对的数据。")]));
   } else {
     res.writeHead(404);
     res.end();
@@ -83,6 +92,7 @@ afterAll(() => {
 async function runUnattended(conversationId: string, conclusion: "alert" | "report", echo = false) {
   await createConversation({ id: conversationId, title: "verify", agentId: "support", mcpServers: ["mock"], model: "mock" });
   const texts: string[] = [];
+  const thinkings: string[] = [];
   let ungrounded = false;
   for await (const ev of chatStream(
     conversationId,
@@ -91,10 +101,11 @@ async function runUnattended(conversationId: string, conclusion: "alert" | "repo
     undefined,
   )) {
     if (ev.type === "text") texts.push((ev as { text: string }).text);
+    else if (ev.type === "thinking_delta") thinkings.push((ev as { text: string }).text);
     else if (ev.type === "usage" && (ev as { ungrounded?: boolean }).ungrounded) ungrounded = true;
   }
   fsRemoveConversation(conversationId);
-  return { text: texts.join("").trim(), ungrounded };
+  return { text: texts.join("").trim(), thinking: thinkings.join(""), ungrounded };
 }
 
 test("预警任务取证失败 → 正文首行是 [NO_DATA]（不认模型自由措辞）", async () => {
@@ -120,4 +131,11 @@ test("预警任务复述注入指引 → 正文换成 [NO_DATA] 协议句，规�
   expect(parseAlertMarker(text), `预警正文首行必须是协议标记，实际：${text}`).toBe("NO_DATA");
   expect(text).not.toContain("硬性规则");
   expect(text).not.toContain("当前任务计划");
+}, 30000);
+
+test("预警任务把内部纠正提示写进 thinking → 思考流不进事件缓冲（不流式外泄/不落库重放）", async () => {
+  const { text, thinking } = await runUnattended("verify-sched-thinking", "alert");
+  expect(thinking).toBe("");
+  expect(text).not.toContain("本条回复已作废");
+  expect(parseAlertMarker(text)).toBe("NO_DATA");
 }, 30000);

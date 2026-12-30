@@ -2713,12 +2713,17 @@ async function* runLoop(ctx: LoopContext, turns: Turn[]): AsyncGenerator<ChatEve
       const heldThinking: ChatEvent[] = [];
       const ownAlertBody =
         ctx.unattendedConclusion === "alert" && formatScheduledCountFacts(countReportText) != null;
+      // 无人值守（定时预警/报告）的原始思考流不对外暴露：
+      // 零数据回灌纠正（buildGroundingHint / buildVerifyHint）的内部提示会被弱模型在 reasoning
+      // 通道逐字复述并自我辩论，一旦进事件流就会流式铺进对话气泡，还会在 app.ts 落库后
+      // 刷新重放。定时任务只交付结论；outcome.reasoning 仍保留给网关回灌，不影响协议。
+      const holdThinking = ownAlertBody || Boolean(ctx.unattendedConclusion);
       let step = await gen.next();
       while (!step.done) {
         const ev = step.value as ChatEvent;
         if (ev.type === "text_delta") {
           roundText += ev.text;
-        } else if (ownAlertBody && ev.type === "thinking_delta") {
+        } else if (holdThinking && ev.type === "thinking_delta") {
           heldThinking.push(ev);
         } else {
           yield ev;

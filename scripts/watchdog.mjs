@@ -1,8 +1,9 @@
-// 7×24 心跳守护：检查后端 /health 与前端 dev server，掉线/异常自动拉起。
+// 7×24 心跳守护：检查 MongoDB、后端 /health 与前端 dev server，挂掉自动拉起/重启。
 // 由 PM2 以 autorestart 托管；Windows 定时任务每分钟跑 heartbeat-bootstrap.mjs 兜底重建 PM2。
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import http from "node:http";
+import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,12 @@ const ECOSYSTEM = path.join(ROOT, "ecosystem.dev.config.cjs");
 const LOG_DIR = path.join(ROOT, "apps", "agent-server", "logs");
 const LOG_FILE = path.join(LOG_DIR, "heartbeat-watchdog.log");
 const STATUS_FILE = path.join(ROOT, "apps", "agent-server", ".data", "heartbeat.json");
+const MONGO_ENV_FILE = path.join(ROOT, "apps", "agent-server", ".env");
+const MONGO_SERVICE = "MongoDB";
+const POWERSHELL = (() => {
+  const candidate = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return fs.existsSync(candidate) ? candidate : "powershell.exe";
+})();
 
 function positiveEnv(name, fallback) {
   const parsed = Number(process.env[name]);
@@ -45,8 +52,26 @@ const TARGETS = [
 fs.mkdirSync(LOG_DIR, { recursive: true });
 fs.mkdirSync(path.dirname(STATUS_FILE), { recursive: true });
 const failures = new Map(TARGETS.map((target) => [target.name, 0]));
+const LOG_MAX_BYTES = 10 * 1024 * 1024;
+const LOG_KEEP_BYTES = 2 * 1024 * 1024;
+
+function rotateLog(file) {
+  try {
+    const size = fs.statSync(file).size;
+    if (size <= LOG_MAX_BYTES) return;
+    const fd = fs.openSync(file, "r");
+    const buf = Buffer.alloc(LOG_KEEP_BYTES);
+    const read = fs.readSync(fd, buf, 0, LOG_KEEP_BYTES, size - LOG_KEEP_BYTES);
+    fs.closeSync(fd);
+    const nl = buf.indexOf(0x0a);
+    fs.writeFileSync(file, nl >= 0 ? buf.subarray(nl + 1, read) : buf.subarray(0, read));
+  } catch {
+    // 轮转失败不阻断心跳
+  }
+}
 
 function log(message) {
+  rotateLog(LOG_FILE);
   const line = `${new Date().toISOString()} [heartbeat] ${message}\n`;
   fs.appendFileSync(LOG_FILE, line, "utf-8");
   process.stdout.write(line);
@@ -55,10 +80,23 @@ function log(message) {
 const require = createRequire(import.meta.url);
 
 function pm2Cli() {
+  if (process.env.PM2_CLI && fs.existsSync(process.env.PM2_CLI)) return process.env.PM2_CLI;
   try {
     return require.resolve("pm2/bin/pm2");
   } catch {
-    return path.join(path.dirname(process.execPath), "node_modules", "pm2", "bin", "pm2");
+    // nvm 的 current 是符号链接：process.execPath 可能是 .../nvm/current/node.exe，
+    // 而全局 pm2 实际装在同级版本目录 .../nvm/vXX.XX.X/node_modules/pm2。
+    const nodeDir = path.dirname(process.execPath);
+    const nvmRoot = path.dirname(nodeDir);
+    const candidates = [path.join(nodeDir, "node_modules", "pm2", "bin", "pm2")];
+    if (path.basename(nvmRoot).toLowerCase() === "nvm" && fs.existsSync(nvmRoot)) {
+      for (const entry of fs.readdirSync(nvmRoot).filter((e) => /^v\d+\./.test(e)).sort().reverse()) {
+        candidates.push(path.join(nvmRoot, entry, "node_modules", "pm2", "bin", "pm2"));
+      }
+    }
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (found) return found;
+    return candidates[0];
   }
 }
 
@@ -68,6 +106,12 @@ function pm2Env() {
   const env = { ...process.env };
   delete env.CODEBUDDY_SAFE_DELETE_ENABLED;
   env.NODE_OPTIONS = "";
+  // 计划任务环境的 PATH 不含 Git，git rev-parse 拿不到 release（/health 显示 unknown）
+  const gitBins = ["C:\\Program Files\\Git\\bin", "C:\\Program Files\\Git\\cmd"].filter((p) => fs.existsSync(p));
+  if (gitBins.length) {
+    const parts = (env.PATH || "").split(";").filter(Boolean);
+    env.PATH = [...parts, ...gitBins.filter((p) => !parts.some((x) => x.toLowerCase() === p.toLowerCase()))].join(";");
+  }
   return env;
 }
 
@@ -109,6 +153,80 @@ function heal(name, reason) {
   }
 }
 
+// ---- MongoDB（后端强依赖：服务停了 HTTP 仍 200，但任务留档/冷却会降级为进程内存）----
+function mongoEndpoint() {
+  try {
+    const lines = fs.readFileSync(MONGO_ENV_FILE, "utf-8").split(/\r?\n/);
+    const line = lines.find((l) => /^\s*MONGO_URI\s*=/.test(l));
+    const uri = line?.slice(line.indexOf("=") + 1).trim().replace(/^["']|["']$/g, "");
+    if (uri) {
+      const hostPart = uri.replace(/^mongodb(?:\+srv)?:\/\//, "").split("/")[0];
+      const hostPort = hostPart.includes("@") ? hostPart.slice(hostPart.lastIndexOf("@") + 1) : hostPart;
+      const [host, port] = hostPort.split(":");
+      return { host: host || "127.0.0.1", port: Number(port) || 27017 };
+    }
+  } catch {
+    // 读不到配置时回退默认本地端口
+  }
+  return { host: "127.0.0.1", port: 27017 };
+}
+
+const MONGO = mongoEndpoint();
+
+function probeMongo() {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: MONGO.host, port: MONGO.port });
+    const done = (ok) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(HTTP_TIMEOUT_MS, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
+function psCommand(script, timeout = 30_000) {
+  return execFileSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {
+    encoding: "utf-8",
+    windowsHide: true,
+    timeout,
+    env: pm2Env(),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function healMongo(reason) {
+  try {
+    // 无论服务 Stopped 还是 Running 但端口不通，统一先优雅停止（忽略未运行错误）再启动
+    const script =
+      `try{Stop-Service -Name '${MONGO_SERVICE}' -Force -ErrorAction Stop}catch{}; ` +
+      `Start-Service -Name '${MONGO_SERVICE}' -ErrorAction Stop`;
+    psCommand(script, 60_000);
+    log(`${MONGO_SERVICE} 服务已重启（${reason}）`);
+    return true;
+  } catch (error) {
+    log(`${MONGO_SERVICE} 服务拉起失败：${String(error?.stderr || error?.message || error).trim()}`);
+    return false;
+  }
+}
+
+let mongoFailures = 0;
+async function checkMongo() {
+  if (await probeMongo()) {
+    mongoFailures = 0;
+    return true;
+  }
+  const count = ++mongoFailures;
+  if (count >= FAIL_THRESHOLD) {
+    mongoFailures = 0;
+    healMongo(`MongoDB ${MONGO.host}:${MONGO.port} 连接失败，连续 ${count} 次心跳失败`);
+  } else {
+    log(`MongoDB 心跳失败 ${count}/${FAIL_THRESHOLD}（${MONGO.host}:${MONGO.port} 连接失败）`);
+  }
+  return false;
+}
+
 function probe(url) {
   return new Promise((resolve) => {
     const request = http.get(url, (response) => {
@@ -147,12 +265,13 @@ async function check(target) {
 }
 
 function writeStatus(results) {
+  const total = Object.keys(results).length;
   const okCount = Object.values(results).filter(Boolean).length;
   const status = {
     at: new Date().toISOString(),
-    ok: okCount === TARGETS.length,
+    ok: okCount === total,
     okCount,
-    total: TARGETS.length,
+    total,
     services: results,
   };
   try {
@@ -167,6 +286,12 @@ let timer = null;
 
 async function tick() {
   const results = {};
+  try {
+    results.mongo = await checkMongo();
+  } catch (error) {
+    results.mongo = false;
+    log(`MongoDB 心跳检查异常：${String(error?.message || error)}`);
+  }
   for (const target of TARGETS) {
     try {
       results[target.name] = await check(target);
