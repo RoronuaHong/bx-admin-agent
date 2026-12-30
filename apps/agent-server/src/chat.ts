@@ -5515,10 +5515,17 @@ export async function* chatStream(
     console.warn(`[chat:redact] 最终回答命中凭据形态，已打码 ${countSecretHits(visibleText)} 处`);
   }
   // 上下文写回该对话（thread）：单文档原子追加（$push + $inc）。
-  await appendContext(conversationId, [
-    { role: "user", text: userText },
-    handles.length ? { role: "assistant", text: finalText, handles } : { role: "assistant", text: finalText },
-  ]);
+  // MongoDB 短暂不可用（如 OOM 重启窗口）不能作废已经流式产出的回答：
+  // 与 task-store / 结果回投同口径记 warn 降级，否则 consumeTask 会把整轮标 failed，
+  // 前端气泡被覆盖成「服务端内部错误」，明明已经取到并整合了数据。
+  try {
+    await appendContext(conversationId, [
+      { role: "user", text: userText },
+      handles.length ? { role: "assistant", text: finalText, handles } : { role: "assistant", text: finalText },
+    ]);
+  } catch (error) {
+    console.warn(`[chat] 对话上下文落库失败（不影响本轮回答）：${String((error as Error)?.message || error)}`);
+  }
   // 成功收束才收计划：进行中/未开始标成完成。中断或失败不收，避免把没做完的步骤画成勾。
   // 本轮写过计划就用事件里的那份；落库失败时再读库会拿到旧计划，把前端刚显示的新计划盖掉。
   const plan = latestTodos ?? (await getConversation(conversationId).catch(() => null))?.todos;

@@ -72,12 +72,19 @@ function pm2Env() {
   const env = { ...process.env };
   delete env.CODEBUDDY_SAFE_DELETE_ENABLED;
   env.NODE_OPTIONS = "";
-  // 计划任务环境的 PATH 不含 Git，git rev-parse 拿不到 release（/health 显示 unknown）
-  const gitBins = ["C:\\Program Files\\Git\\bin", "C:\\Program Files\\Git\\cmd"].filter((p) => fs.existsSync(p));
-  if (gitBins.length) {
-    const parts = (env.PATH || "").split(";").filter(Boolean);
-    env.PATH = [...parts, ...gitBins.filter((p) => !parts.some((x) => x.toLowerCase() === p.toLowerCase()))].join(";");
-  }
+  // 计划任务以精简 PATH 运行：pm2 拉起的子进程既要 git（release 标记），
+  // 也要 node/npx（stdio MCP 如 zoho-salesiq 靠 npx 启动，缺了会整条取数链路失效）。
+  const systemRoot = process.env.SystemRoot || "C:\\Windows";
+  const extras = [
+    path.dirname(process.execPath), // nvm\current：node.exe / npm.cmd / npx.cmd
+    "C:\\Program Files\\Git\\bin",
+    "C:\\Program Files\\Git\\cmd",
+    path.join(systemRoot, "System32"),
+    path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0"),
+  ].filter((p) => fs.existsSync(p));
+  const parts = (env.PATH || "").split(";").filter(Boolean);
+  const seen = new Set(parts.map((p) => p.toLowerCase()));
+  env.PATH = [...parts, ...extras.filter((p) => !seen.has(p.toLowerCase()))].join(";");
   return env;
 }
 
